@@ -22,6 +22,7 @@ jobs:
       - if: runner.os == 'macOS'
         run: sh -n install.sh
       - run: node --check install.mjs
+      - run: node scripts/check-public-source.mjs
       - run: npm ci --prefix wecom-codex --omit=dev --ignore-scripts --no-audit --no-fund
       - run: npm install --global @openai/codex@0.170.0
       - run: node --test

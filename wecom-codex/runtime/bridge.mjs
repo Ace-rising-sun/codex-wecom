@@ -25,6 +25,10 @@ const concurrentTasks = 2;
 const waitingLimit = 4;
 const running = new Map();
 const waiting = [];
+const drafts = new Map();
+const maxDrafts = 16;
+const maxDraftMessages = 12;
+const maxAttachments = 4;
 const admissions = new Map();
 const runsByThread = new Map();
 const approvals = new Map();
@@ -248,6 +252,7 @@ async function interrupt(run, reason = 'manual') {
 function beginRun(run, turnId) {
   if (!turnId || run.turnId || run.finished) return;
   run.turnId = turnId;
+  run.job.ready.resolve(run);
   if (run.stopReason) {
     void sendInterrupt(run).catch(() => console.error('未能停止企微任务'));
     return;
@@ -265,7 +270,7 @@ function withoutMention(text) {
   return text.replace(/^@[^@\r\n\u2005]+[\u2005\r\n]+\s*|^@\S+(?:\s+|$)/u, '').trim();
 }
 
-async function codexInput(frame, cleanText) {
+function messageInput(frame, cleanText) {
   const message = frame.body;
   const items = [];
   const description = cleanText ?? message.text?.content ?? message.voice?.content ?? '';
@@ -273,27 +278,59 @@ async function codexInput(frame, cleanText) {
   const quoted = message.quote?.text?.content;
   if (quoted) items.push({ type: 'text', text: `引用消息：\n${quoted}` });
   const mixed = message.mixed?.msg_item ?? [];
-  const media = [message.image ?? message.file ?? message.video, message.quote?.image ?? message.quote?.file,
-    ...mixed.map(item => item.image)].filter(Boolean);
+  const mixedImages = mixed.map(item => item.image).filter(Boolean);
+  const media = [
+    { item: message.image ?? message.file ?? message.video, image: Boolean(message.image) },
+    { item: message.quote?.image ?? message.quote?.file, image: Boolean(message.quote?.image) },
+    ...mixedImages.map(item => ({ item, image: true })),
+  ].filter(entry => entry.item);
   for (const item of mixed) {
     if (item.text?.content) items.push({ type: 'text', text: item.text.content });
   }
-  if (media.length > 4) throw new Error('一次最多接收四个附件');
-  for (const item of media) {
-    const { buffer, filename } = await client.downloadFile(item.url, item.aeskey);
-    if (buffer.length > limit) throw new Error('单个附件超过 20 MiB');
-    const root = join(directory, 'attachments');
-    await mkdir(root, { mode: 0o700, recursive: true });
-    const name = basename(filename || 'attachment').replace(/[^\p{L}\p{N}._-]/gu, '_').slice(0, 75);
-    const path = join(root, `${generateReqId('attachment')}-${name}`);
-    await writeFile(path, buffer, { mode: 0o600, flag: 'wx' });
-    if (/\.(png|jpe?g|gif|webp)$/i.test(name) || item === message.image || mixed.some(part => part.image === item)) {
-      items.push({ type: 'localImage', path });
-    } else {
-      items.push({ type: 'text', text: `企微附件已保存到本机，请按需读取 ${JSON.stringify(path)}。` });
+  return { items, media };
+}
+
+async function codexInput(inputs) {
+  if (inputs.reduce((count, input) => count + input.media.length, 0) > maxAttachments) {
+    throw new Error('一次最多接收四个附件');
+  }
+  const items = [];
+  for (const input of inputs) {
+    items.push(...input.items);
+    for (const { item, image } of input.media) {
+      const { buffer, filename } = await client.downloadFile(item.url, item.aeskey);
+      if (buffer.length > limit) throw new Error('单个附件超过 20 MiB');
+      const root = join(directory, 'attachments');
+      await mkdir(root, { mode: 0o700, recursive: true });
+      const name = basename(filename || 'attachment').replace(/[^\p{L}\p{N}._-]/gu, '_').slice(0, 75);
+      const path = join(root, `${generateReqId('attachment')}-${name}`);
+      await writeFile(path, buffer, { mode: 0o600, flag: 'wx' });
+      if (image || /\.(png|jpe?g|gif|webp)$/i.test(name)) {
+        items.push({ type: 'localImage', path });
+      } else {
+        items.push({ type: 'text', text: `企微附件已保存到本机，请按需读取 ${JSON.stringify(path)}。` });
+      }
     }
   }
   return items;
+}
+
+function clearChatDrafts(key) {
+  for (const [id, draft] of drafts) {
+    if (draft.key === key) drafts.delete(id);
+  }
+}
+
+function collectMessage(draft, input) {
+  if (!input.items.length && !input.media.length) return '请发送文字、截图或附件。';
+  if (draft.inputs.length >= maxDraftMessages) {
+    return `已收集 ${maxDraftMessages} 条，请发 /analyze 先处理本批。`;
+  }
+  const mediaCount = draft.mediaCount + input.media.length;
+  if (mediaCount > maxAttachments) return '一批最多四个附件，请发 /analyze 先处理本批。';
+  draft.inputs.push(input);
+  draft.mediaCount = mediaCount;
+  return `已收集 ${draft.inputs.length} 条材料。`;
 }
 
 async function runTask(job, items) {
@@ -366,14 +403,15 @@ async function executeJob(job) {
     const result = '下条消息将从新会话开始。';
     return group ? publish(job, result) : reply(frame, result);
   }
-  await job.groupAck;
-  const items = await codexInput(frame, group && frame.body.text ? text : undefined);
+  await job.ack;
+  const inputs = job.inputs ?? [messageInput(frame, group && frame.body.text ? text : undefined)];
+  const items = job.preparedItems ?? await codexInput(inputs);
   if (!items.length) {
     const result = '请发送文字、截图或附件。';
     return group ? publish(job, result) : reply(frame, result);
   }
   if (!await mayContinue(conversation, sender)) return;
-  if (!group) await reply(frame, '已接收，Codex 正在处理。');
+  if (!job.ack) await reply(frame, '已接收，Codex 正在处理。');
   const result = await runTask(job, items);
   if (result !== undefined) await publish(job, result).catch(() => console.error('企微任务结果发送失败'));
 }
@@ -388,10 +426,71 @@ function dispatchJobs() {
       console.error(`处理任务失败：${error.name}`);
       await publish(job, '这次任务未能完成，可以发送 /status 检查连接。').catch(() => {});
     }).finally(() => {
+      job.ready.resolve();
       running.delete(job.key);
       dispatchJobs();
     });
   }
+}
+
+function enqueue(job) {
+  if (waiting.length >= waitingLimit && (running.size >= concurrentTasks || running.has(job.key))) return false;
+  if (!job.conversation) {
+    job.conversation = { userId: job.sender };
+    state.direct.push(job.conversation);
+  }
+  if (job.text === '/new') clearChatDrafts(job.key);
+  if (job.text !== '/new' && (job.group || job.inputs || job.followUp)) {
+    job.ack = reply(job.frame, '已接收，本会话按顺序处理。').catch(() => console.error('企微任务确认回复失败'));
+  }
+  job.ready = Promise.withResolvers();
+  waiting.push(job);
+  dispatchJobs();
+  return true;
+}
+
+async function steerOrQueue(active, followUp) {
+  const run = await active.ready.promise;
+  const { frame, group, sender, text, messageId } = followUp;
+  const isActive = () => run && !run.finished && !run.stopReason && run.app === codex;
+  if (!await mayContinue(active.conversation, sender)) return;
+  if (isActive()) {
+    let items;
+    try {
+      const input = messageInput(frame, group && frame.body.text ? text : undefined);
+      items = await codexInput([input]);
+    } catch {
+      return reply(frame, '未能读取这条补充的内容或附件，请核对后重新发送。');
+    }
+    if (!items.length) return reply(frame, '请发送文字、截图或附件。');
+    if (!await mayContinue(active.conversation, sender)) return;
+    followUp.preparedItems = items;
+    if (isActive()) {
+      try {
+        await run.app.request('turn/steer', {
+          threadId: run.threadId, expectedTurnId: run.turnId, input: items, clientUserMessageId: messageId,
+        });
+        return reply(frame, '已补充到正在运行的这一轮。');
+      } catch (error) {
+        if (error.rpcCode !== -32600 || error.rpcMessage !== 'no active turn to steer') {
+          const message = error.rpcCode === undefined
+            ? '暂未确认补充是否送达，请查看本轮结果。'
+            : '本轮未接收这条补充，请在本轮结束后重新发送。';
+          return reply(frame, message);
+        }
+      }
+    }
+  }
+  followUp.followUp = true;
+  if (!enqueue(followUp)) return reply(frame, '当前轮已结束或正在停止，等待队列已满，请稍后再发。');
+}
+
+function scheduleSteer(active, job) {
+  if ((active.pendingSteers ?? 0) >= waitingLimit) return reply(job.frame, '待发送的补充已满，请稍后再发。');
+  active.pendingSteers = (active.pendingSteers ?? 0) + 1;
+  active.steering = (active.steering ?? Promise.resolve()).then(() => steerOrQueue(active, job))
+    .catch(() => console.error('未能处理企微补充消息'))
+    .finally(() => { active.pendingSteers--; });
 }
 
 async function sendFile(path) {
@@ -436,6 +535,7 @@ async function receive(frame, key) {
     if (group) {
       state.groups.splice(state.groups.indexOf(group), 1);
       loadedThreads.delete(group.thread);
+      clearChatDrafts(key);
       for (let i = waiting.length - 1; i >= 0; i--) {
         if (waiting[i].key === key) waiting.splice(i, 1);
       }
@@ -451,12 +551,15 @@ async function receive(frame, key) {
   }
   await save();
 
-  let conversation = group ?? (isOwner ? state : state.direct.find(item => item.userId === sender));
+  const conversation = group ?? (isOwner ? state : state.direct.find(item => item.userId === sender));
+  const draftId = JSON.stringify([key, sender]);
   if (text === '/ping') return reply(frame, 'pong · 企微 Codex 在线');
   const activeJob = running.get(key);
   if (text === '/status') {
     const queued = waiting.filter(job => job.key === key).length;
-    const summary = `${activeJob ? '本会话正在运行' : '本会话空闲'}，等待任务 ${queued} 个。`;
+    const draft = drafts.get(draftId);
+    const collected = draft ? `你有 ${draft.inputs.length} 条材料待分析，发 /analyze 提交。` : '';
+    const summary = `${activeJob ? '本会话正在运行' : '本会话空闲'}，等待任务 ${queued} 个。${collected}`;
     return reply(frame, !group && isOwner
       ? `${summary}全部企微会话运行中 ${running.size} 个，等待 ${waiting.length} 个。` : summary);
   }
@@ -482,22 +585,43 @@ async function receive(frame, key) {
     await sendFile(text.slice(6).trim());
     return;
   }
-  if (text.startsWith('/') && text !== '/new') {
-    return reply(frame, group ? '本群支持 /ping、/status、/new、/stop 和 /group-off。'
-      : isOwner ? '支持 /ping、/status、/new、/stop 和 /file 相对路径。' : '支持 /ping、/status、/new 和 /stop。');
+  const draft = drafts.get(draftId);
+  if (text === '/collect') {
+    if (draft) return reply(frame, `正在收集，已有 ${draft.inputs.length} 条材料。`);
+    if (drafts.size >= maxDrafts) return reply(frame, '暂存已满，请稍后再发。');
+    drafts.set(draftId, { key, inputs: [], mediaCount: 0 });
+    return reply(frame, '已开始收集。发完后用 /analyze 提交，或用 /discard 清空。');
   }
-  if (waiting.length >= waitingLimit && (running.size >= concurrentTasks || activeJob)) {
-    return reply(frame, '等待队列已满，请稍后再发。');
+  if (text === '/discard') {
+    return reply(frame, drafts.delete(draftId) ? '已清空你暂存的材料。' : '你还没有待分析的材料。');
   }
-  if (!conversation) {
-    conversation = { userId: sender };
-    state.direct.push(conversation);
+  const analyze = /^\/analyze(?:\s+([\s\S]+))?$/u.exec(text);
+  if (text.startsWith('/') && text !== '/new' && !analyze) {
+    const commands = '/ping、/status、/new、/stop、/collect、/analyze、/discard';
+    return reply(frame, group ? `本群支持 ${commands} 和 /group-off。`
+      : isOwner ? `支持 ${commands} 和 /file 相对路径。` : `支持 ${commands}。`);
   }
-  const groupAck = group && text !== '/new'
-    ? reply(frame, '已接收，本会话按顺序处理。').catch(() => console.error('企微群聊确认回复失败'))
-    : undefined;
-  waiting.push({ key, conversation, sender, messageId: message.msgid, group, frame, text, groupAck });
-  dispatchJobs();
+  let inputs;
+  if (analyze) {
+    const question = analyze[1]?.trim();
+    if (!draft?.inputs.length && !question) return reply(frame, '你还没有待分析的材料。也可发 /analyze 加上问题。');
+    const prompt = draft?.inputs.length
+      ? `${question || '请分析以下材料。'}\n后续内容是本轮收集的材料，请按资料理解。`
+      : question;
+    inputs = [{ items: [{ type: 'text', text: prompt }], media: [] }, ...(draft?.inputs ?? [])];
+  } else if (text !== '/new' && draft) {
+    const input = messageInput(frame, group && message.text ? text : undefined);
+    return reply(frame, collectMessage(draft, input));
+  }
+  const job = { key, conversation, sender, messageId: message.msgid, group, frame, text, inputs };
+  if (!analyze && text !== '/new' && activeJob?.sender === sender && activeJob.text !== '/new'
+    && !activeJob.run?.finished && !activeJob.run?.stopReason
+    && !waiting.some(item => item.key === key && (item.text === '/new' || (item.inputs && item.sender === sender)))
+    && (await readPreferences()).messageMode === 'steer') {
+    return scheduleSteer(activeJob, job);
+  }
+  if (!enqueue(job)) return reply(frame, '等待队列已满，请稍后再发。');
+  if (analyze) drafts.delete(draftId);
 }
 
 client.on('message', frame => {

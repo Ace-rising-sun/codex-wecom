@@ -31,6 +31,9 @@ const sdk = `
     async sendMessage(to, body) {
       record({ type: 'message', to, text: body.markdown.content });
     }
+    async downloadFile(url) {
+      return { buffer: Buffer.from(url), filename: 'fixture.png' };
+    }
   }
 `;
 
@@ -55,6 +58,17 @@ const appServer = `  const { createInterface } = require('node:readline');
       send({ id, result: {} });
       return turn.finish('interrupted');
     }
+    if (method === 'turn/steer') {
+      const turn = turns.get(params.expectedTurnId);
+      const text = params.input[0].text;
+      if (!turn || turn.threadId !== params.threadId || text === '轮次刚结束') {
+        return send({ id, error: { code: -32600, message: 'no active turn to steer' } });
+      }
+      if (text === '补充送达不明') return;
+      if (text === '补充被拒绝') return send({ id, error: { code: -32603, message: 'rejected' } });
+      writeFileSync('last-steer.json', JSON.stringify(params));
+      return send({ id, result: { turnId: turn.turnId } });
+    }
     if (method === 'thread/start') return send({ id, result: { thread: { id: randomUUID() } } });
     if (method === 'thread/read') return send({ id, result: { thread: { name: '插件设置优化' } } });
     if (method === 'thread/items/list') return send({ id, result: { data: [
@@ -65,6 +79,7 @@ const appServer = `  const { createInterface } = require('node:readline');
     if (method !== 'turn/start') return send({ id, result: {} });
     writeFileSync('last-turn-context.json', JSON.stringify(params.additionalContext));
     const { threadId, input } = params;
+    writeFileSync('last-turn-input.json', JSON.stringify(input));
     const name = input[0].text;
     const turnId = randomUUID();
     let timer;
@@ -116,7 +131,7 @@ test('enabled groups keep their own Codex threads and receive only their own res
     writeFile(join(home, 'test-clock.mjs'), `
       const set = globalThis.setTimeout;
       globalThis.setTimeout = (callback, delay, ...args) =>
-        set(callback, delay === 60_000 || delay === 180_000 ? 250 : delay, ...args);
+        set(callback, delay === 60_000 || delay === 180_000 ? 250 : delay === 15_000 ? 1_000 : delay, ...args);
     `),
     writeFile(join(dataDir, 'config.json'), JSON.stringify({ botId: 'test', secret: 'fixture-only', workspace: home, codex, controlKey })),
     writeFile(stateFile, JSON.stringify({
@@ -142,9 +157,9 @@ test('enabled groups keep their own Codex threads and receive only their own res
     }
     assert.fail(`Expected bridge event. Bridge stderr: ${stderr}`);
   }
-  function send(id, content, chatId, user = 'paired') {
+  function send(id, content, chatId, user = 'paired', fields = {}) {
     const body = { msgid: id, chattype: chatId ? 'group' : 'single', chatid: chatId,
-      from: { userid: user }, msgtype: 'text', text: { content } };
+      from: { userid: user }, msgtype: 'text', text: { content }, ...fields };
     child.stdin.write(`${JSON.stringify({ body, headers: { req_id: id } })}\n`);
   }
   async function command(id, content, group, sender = 'paired') {
@@ -158,8 +173,8 @@ test('enabled groups keep their own Codex threads and receive only their own res
     return event.text.slice(0, -expected.length - 1);
   }
   const setAccess = mode => writeFile(join(dataDir, 'member-access.json'), JSON.stringify(mode));
-  const setPreferences = (persona, localNotices, taskTimeoutMinutes = 0) =>
-    writeFile(join(dataDir, 'preferences.json'), JSON.stringify({ persona, localNotices, taskTimeoutMinutes }));
+  const setPreferences = (persona, localNotices, taskTimeoutMinutes = 0, messageMode) =>
+    writeFile(join(dataDir, 'preferences.json'), JSON.stringify({ persona, localNotices, taskTimeoutMinutes, messageMode }));
   async function waitStarted(name) {
     for (let attempt = 0; attempt < 200; attempt++) {
       const id = await readFile(join(home, 'started-' + name), 'utf8').catch(error => {
@@ -284,6 +299,70 @@ test('enabled groups keep their own Codex threads and receive only their own res
     assert.deepEqual(saved.direct, [{ userId: 'other', thread: guest }, { userId: 'second', thread: second }]);
     assert.ok(events.every(event => !event.id?.startsWith('unauthorized') && !event.text?.includes('不允许执行')));
     assert.ok(events.every(event => !event.text?.includes('排队时被收回权限')));
+
+    // Materials wait for a submit command, including forwarded images. A group member sees only their own draft.
+    await setPreferences(ordinary, true);
+    assert.match(await command('collect-begin', '/collect'), /已开始收集/);
+    assert.match(await command('collect-text', '执行记录中有重复节点'), /已收集 1 条/);
+    send('collect-image', '', undefined, 'paired', { msgtype: 'image', image: { url: 'image-fixture' } });
+    const imageReply = await waitFor(event => event.type === 'reply' && event.id === 'collect-image');
+    assert.match(imageReply.text, /已收集 2 条/);
+    assert.match(await command('collect-status', '/status'), /空闲，等待任务 0 个。你有 2 条/);
+    assert.ok(events.every(event => event.type !== 'message' || !event.text.includes('执行记录中有重复节点')));
+    assert.match(await command('collect-submit', '/analyze 判断是否重复执行'), /按顺序处理/);
+    await waitFor(event => event.type === 'message' && event.to === 'paired' && event.text.includes('判断是否重复执行'));
+    const batch = JSON.parse(await readFile(join(home, 'last-turn-input.json'), 'utf8'));
+    assert.equal(batch.length, 3);
+    assert.match(batch[0].text, /^判断是否重复执行/);
+    assert.deepEqual(batch[1], { type: 'text', text: '执行记录中有重复节点' });
+    assert.equal(batch[2].type, 'localImage');
+    assert.equal(await readFile(batch[2].path, 'utf8'), 'image-fixture');
+    assert.match(await command('collect-resubmit', '/analyze'), /没有待分析的材料/);
+
+    await setAccess(memberAccessModes.group);
+    assert.match(await command('owner-draft-start', '@机器人 /collect', 'group-b'), /已开始收集/);
+    assert.match(await command('owner-draft', '@机器人 本人材料', 'group-b'), /已收集 1 条/);
+    assert.match(await command('guest-submit-empty', '@机器人 /analyze', 'group-b', 'other'), /没有待分析的材料/);
+    assert.match(await command('guest-draft-start', '@机器人 /collect', 'group-b', 'other'), /已开始收集/);
+    assert.match(await command('guest-draft', '@机器人 他人材料', 'group-b', 'other'), /已收集 1 条/);
+    assert.match(await command('guest-discard', '@机器人 /discard', 'group-b', 'other'), /已清空/);
+    assert.match(await command('owner-draft-remains', '@机器人 /status', 'group-b'), /你有 1 条/);
+    assert.match(await command('owner-draft-discard', '@机器人 /discard', 'group-b'), /已清空/);
+
+    await setPreferences(ordinary, true, 0, 'steer');
+    assert.match(await command('steer-active', '@机器人 hold-steer-group', 'group-b'), /按顺序处理/);
+    assert.match(await command('steer-text', '@机器人 先看登录模块', 'group-b'), /已补充到/);
+    const steerPath = join(home, 'last-steer.json');
+    const firstSteer = JSON.parse(await readFile(steerPath, 'utf8'));
+    assert.equal(firstSteer.threadId, threadB);
+    assert.equal(firstSteer.clientUserMessageId, 'steer-text');
+    assert.deepEqual(firstSteer.input, [{ type: 'text', text: '先看登录模块' }]);
+    send('steer-image', '', 'group-b', 'paired', { msgtype: 'image', image: { url: 'steer-image-fixture' } });
+    const steerImageReply = await waitFor(event => event.type === 'reply' && event.id === 'steer-image');
+    assert.match(steerImageReply.text, /已补充到/);
+    const secondSteer = JSON.parse(await readFile(steerPath, 'utf8'));
+    assert.equal(secondSteer.expectedTurnId, firstSteer.expectedTurnId);
+    assert.equal(secondSteer.input[0].type, 'localImage');
+    assert.equal(await readFile(secondSteer.input[0].path, 'utf8'), 'steer-image-fixture');
+    assert.match(await command('steer-rejected', '@机器人 补充被拒绝', 'group-b'), /本轮未接收/);
+    assert.match(await command('steer-unknown', '@机器人 补充送达不明', 'group-b'), /暂未确认补充是否送达/);
+    assert.match(await command('steer-after-completion', '@机器人 轮次刚结束', 'group-b'), /按顺序处理/);
+    assert.match(await command('other-queues', '@机器人 别人的任务排队', 'group-b', 'other'), /按顺序处理/);
+    assert.match(await command('collect-during-steer', '@机器人 /collect', 'group-b'), /已开始收集/);
+    assert.match(await command('batch-material', '@机器人 第二轮材料', 'group-b'), /已收集 1 条/);
+    assert.match(await command('batch-submit', '@机器人 /analyze 整批独立执行', 'group-b'), /按顺序处理/);
+    assert.match(await command('steer-after-batch', '@机器人 排在整批后面', 'group-b'), /按顺序处理/);
+    assert.match(await command('steer-status', '@机器人 /status', 'group-b'), /正在运行，等待任务 4 个/);
+    assert.equal(JSON.parse(await readFile(steerPath, 'utf8')).clientUserMessageId, 'steer-image');
+    await release('hold-steer-group');
+    let previousEvent = -1;
+    for (const text of ['hold-steer-group', '轮次刚结束', '别人的任务排队', '整批独立执行', '排在整批后面']) {
+      const event = await waitFor(entry => entry.type === 'message' && entry.to === 'group-b' && entry.text.includes(text));
+      assert.ok(events.indexOf(event) > previousEvent);
+      previousEvent = events.indexOf(event);
+    }
+    assert.ok(events.every(event => event.type !== 'message' || !/补充被拒绝|补充送达不明/u.test(event.text)));
+    await setAccess(memberAccessModes.owner);
 
     const persona = { style: 'custom', instructions: '称呼我为搭档' };
     await setPreferences(persona, false);

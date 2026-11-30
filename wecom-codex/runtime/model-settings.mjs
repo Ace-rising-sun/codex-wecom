@@ -20,10 +20,15 @@ export const personaStyles = Object.freeze({
 });
 export const personaLimit = 600;
 export const maxTaskTimeoutMinutes = 1440;
-const defaultPreferences = { persona: { style: 'default', instructions: '' }, localNotices: true, taskTimeoutMinutes: 0 };
+export const messageModes = Object.freeze({
+  immediate: '逐条处理',
+  steer: '运行中补充',
+});
+const defaultPreferences = { persona: { style: 'default', instructions: '' }, localNotices: true,
+  taskTimeoutMinutes: 0, messageMode: 'immediate' };
 
 function validatePreferences(values) {
-  const { persona, localNotices, taskTimeoutMinutes = 0 } = values;
+  const { persona, localNotices, taskTimeoutMinutes = 0, messageMode = 'immediate' } = values;
   if (!persona || typeof persona.style !== 'string' || !Object.hasOwn(personaStyles, persona.style)
     || typeof persona.instructions !== 'string' || persona.instructions.length > personaLimit) {
     throw new Error('请选择有效的人设，自定义说明最多 600 字。');
@@ -34,11 +39,15 @@ function validatePreferences(values) {
   if (!Number.isInteger(taskTimeoutMinutes) || taskTimeoutMinutes < 0 || taskTimeoutMinutes > maxTaskTimeoutMinutes) {
     throw new Error(`执行时限需为 1 至 ${maxTaskTimeoutMinutes} 分钟，关闭时设为 0。`);
   }
-  return { persona: { style: persona.style, instructions }, localNotices, taskTimeoutMinutes };
+  if (typeof messageMode !== 'string' || !Object.hasOwn(messageModes, messageMode)) {
+    throw new Error('请选择有效的消息处理方式。');
+  }
+  return { persona: { style: persona.style, instructions }, localNotices, taskTimeoutMinutes, messageMode };
 }
 
 export async function readPreferences() {
-  return validatePreferences(await readJson(preferencesFile, defaultPreferences));
+  const values = await readJson(preferencesFile, defaultPreferences);
+  return validatePreferences(values.messageMode === 'collect' ? { ...values, messageMode: 'immediate' } : values);
 }
 
 export async function updatePreferences(changes) {

@@ -3,10 +3,10 @@ import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { configureBot, readBotSettings } from './bot-settings.mjs';
 import { listHistory, openHistoryThread } from './history.mjs';
-import { efforts, maxTaskTimeoutMinutes, memberAccessModes, personaLimit, personaStyles, readMemberAccess, readModelSettings,
+import { efforts, maxTaskTimeoutMinutes, memberAccessModes, messageModes, personaLimit, personaStyles, readMemberAccess, readModelSettings,
   readPreferences, updateMemberAccess, updateModelSettings, updatePreferences } from './model-settings.mjs';
 
-const serverInfo = { name: 'wecom-settings', version: '0.4.0' };
+const serverInfo = { name: 'wecom-settings', version: '0.6.0' };
 const resourceUri = 'ui://wecom-codex/settings';
 const resource = { uri: resourceUri, name: '企微 Codex 设置', mimeType: 'text/html;profile=mcp-app' };
 const historyUri = 'ui://wecom-codex/history';
@@ -26,6 +26,8 @@ const fields = {
     instructions: { type: 'string', maxLength: personaLimit },
   }), required: ['style', 'instructions'], title: '机器人人设' },
   localNotices: { type: 'boolean', title: '本机会话结束提醒' },
+  messageMode: { type: 'string', title: '消息处理方式',
+    oneOf: Object.entries(messageModes).map(([value, title]) => ({ const: value, title })) },
   taskTimeoutMinutes: { type: 'integer', title: '执行时限（分钟）', minimum: 0, maximum: maxTaskTimeoutMinutes },
 };
 const appOnly = { ui: { visibility: ['app'] } };
@@ -146,8 +148,10 @@ async function callTool(name, args) {
         if (Object.hasOwn(changes, 'memberAccess')) {
           if (keys.length !== 1) throw new Error('请单独保存使用权限。');
           await updateMemberAccess(changes.memberAccess);
-        } else if (Object.hasOwn(changes, 'taskTimeoutMinutes')) {
-          if (keys.length !== 1) throw new Error('请单独保存执行时限。');
+        } else if (keys.some(key => key === 'taskTimeoutMinutes' || key === 'messageMode')) {
+          if (keys.some(key => key !== 'taskTimeoutMinutes' && key !== 'messageMode')) {
+            throw new Error('请单独保存任务执行设置。');
+          }
           await updatePreferences(changes);
         } else if (keys.some(key => key === 'persona' || key === 'localNotices')) {
           if (keys.some(key => key !== 'persona' && key !== 'localNotices')) throw new Error('请单独保存回复与通知。');

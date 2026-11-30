@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
@@ -88,6 +88,8 @@ test('desktop settings save access, models, reply style and local notices', asyn
   assert.equal(update.structuredContent.values.model, 'test-model');
   assert.equal(initial.values.localNotices, true);
   assert.equal(initial.values.taskTimeoutMinutes, 0);
+  assert.equal(initial.values.messageMode, 'immediate');
+  assert.deepEqual(initial.schema.properties.messageMode.oneOf.map(choice => choice.const), ['immediate', 'steer']);
   assert.deepEqual(initial.schema.properties.persona.properties.style.oneOf.map(choice => choice.const),
     ['default', 'professional', 'friendly', 'custom']);
   const persona = { style: 'custom', instructions: '先说结果，称呼我为搭档。' };
@@ -103,4 +105,16 @@ test('desktop settings save access, models, reply style and local notices', asyn
   assert.deepEqual(timeout(30).structuredContent.values, { ...preferences, taskTimeoutMinutes: 30 });
   assert.equal(call('wecom.settings.read').structuredContent.values.taskTimeoutMinutes, 30);
   assert.deepEqual(timeout(0).structuredContent.values, preferences);
+  assert.equal(call('wecom.settings.update', { set: { messageMode: 'invalid' } }).isError, true);
+  const execution = call('wecom.settings.update', { set: { messageMode: 'steer', taskTimeoutMinutes: 15 } });
+  assert.deepEqual(execution.structuredContent.values, { ...preferences, messageMode: 'steer', taskTimeoutMinutes: 15 });
+  assert.deepEqual(call('wecom.settings.read').structuredContent.values, execution.structuredContent.values);
+  assert.equal(call('wecom.settings.update', { set: { messageMode: 'immediate' } }).structuredContent.values.messageMode,
+    'immediate');
+  assert.equal(call('wecom.settings.update', { set: { messageMode: 'collect' } }).isError, true);
+  await writeFile(join(dataParent, 'WeCom Codex', 'preferences.json'),
+    JSON.stringify({ persona, localNotices: false, taskTimeoutMinutes: 15, messageMode: 'collect' }));
+  const migrated = call('wecom.settings.read').structuredContent.values;
+  assert.equal(migrated.messageMode, 'immediate');
+  assert.equal(migrated.taskTimeoutMinutes, 15);
 });

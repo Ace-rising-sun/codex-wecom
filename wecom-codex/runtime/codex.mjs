@@ -43,13 +43,15 @@ export class Codex {
       } else {
         const request = this.#pending.get(message.id);
         if (!request) return;
-        if (message.error) request.reject(new Error(`Codex 请求失败 (${message.error.code})`));
+        if (message.error) request.reject(Object.assign(new Error(`Codex 请求失败 (${message.error.code})`), {
+          rpcCode: message.error.code, rpcMessage: message.error.message,
+        }));
         else request.resolve(message.result);
       }
     });
 
     this.ready = this.request('initialize', {
-      clientInfo: { name: 'wecom_codex_local', title: 'WeCom Codex Local', version: '0.4.0' },
+      clientInfo: { name: 'wecom_codex_local', title: 'WeCom Codex Local', version: '0.6.0' },
       capabilities: { experimentalApi: true },
     }).then(() => this.#write({ method: 'initialized' }));
   }

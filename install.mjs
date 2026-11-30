@@ -39,16 +39,16 @@ async function stage(installDir) {
         .map(name => cp(join(root, pluginName, name), join(pluginDir, name), { recursive: true })),
     ]);
 
-    if (isWindows) {
-      const mcp = join(pluginDir, '.mcp.json');
-      const manifest = await readJson(mcp);
-      const installedPlugin = join(installDir, pluginName);
-      manifest.mcpServers['wecom-settings'] = {
-        command: process.execPath,
-        args: [join(installedPlugin, 'runtime', 'settings-server.mjs')],
-      };
-      await writeFile(mcp, JSON.stringify(manifest, null, 2) + '\n');
+    const mcp = join(pluginDir, '.mcp.json');
+    const manifest = await readJson(mcp);
+    const installedPlugin = join(installDir, pluginName);
+    // The desktop settings launcher can pass MCP arguments without expanding PLUGIN_ROOT.
+    manifest.mcpServers['wecom-settings'] = isWindows
+      ? { command: process.execPath, args: [join(installedPlugin, 'runtime', 'settings-server.mjs')] }
+      : { command: '/bin/sh', args: [join(installedPlugin, 'runtime', 'start-settings.sh')] };
+    await writeFile(mcp, JSON.stringify(manifest, null, 2) + '\n');
 
+    if (isWindows) {
       const hookPath = join(pluginDir, 'hooks', 'hooks.json');
       const hooks = await readJson(hookPath);
       const entry = join(installedPlugin, 'hooks', 'notify.mjs');

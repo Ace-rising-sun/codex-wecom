@@ -35,6 +35,9 @@
     </form>
     <form id="execution-form">
       <h2>任务执行</h2>
+      <label>消息处理方式<select id="message-mode" required aria-describedby="message-mode-note"></select></label>
+      <p id="message-mode-note"></p>
+      <p>临时收集材料时，发 /collect 开始、/analyze 提交或 /discard 清空。</p>
       <label class="switch">限制单轮执行时间<input id="task-timeout-enabled" type="checkbox" role="switch"></label>
       <label id="task-timeout-field" hidden>执行时限（分钟）
         <input id="task-timeout-minutes" type="number" min="1" step="1" value="30" disabled>
@@ -114,6 +117,11 @@
       }
       element('model').value = info.values.model;
       element('effort').value = info.values.reasoningEffort;
+      for (const option of info.schema.properties.messageMode.oneOf) {
+        element('message-mode').append(new Option(option.title, option.const));
+      }
+      element('message-mode').value = info.values.messageMode;
+      showMessageMode();
       const timeout = info.values.taskTimeoutMinutes;
       element('task-timeout-enabled').checked = timeout > 0;
       element('task-timeout-minutes').value = timeout || 30;
@@ -145,6 +153,14 @@
     }
 
     element('persona-style').addEventListener('change', showCustomPersona);
+
+    function showMessageMode() {
+      element('message-mode-note').textContent = element('message-mode').value === 'steer'
+        ? '任务运行时，发起人补发的消息会加入当前轮。群里其他成员的消息按顺序排队。'
+        : '每收到一条消息就安排一轮任务，同一聊天按顺序处理。';
+    }
+
+    element('message-mode').addEventListener('change', showMessageMode);
 
     function showTaskTimeout() {
       const enabled = element('task-timeout-enabled').checked;
@@ -196,11 +212,12 @@
       const button = element('execution-save');
       const status = element('execution-status');
       const minutes = element('task-timeout-enabled').checked ? element('task-timeout-minutes').valueAsNumber : 0;
+      const messageMode = element('message-mode').value;
       button.disabled = true;
       status.textContent = '正在保存…';
       try {
-        await tool('wecom.settings.update', { set: { taskTimeoutMinutes: minutes } });
-        status.textContent = minutes ? `后续任务的执行时限为 ${minutes} 分钟。` : '后续任务不限时。';
+        await tool('wecom.settings.update', { set: { messageMode, taskTimeoutMinutes: minutes } });
+        status.textContent = '任务执行设置已保存。';
       } catch (error) { status.textContent = error.message; }
       finally { button.disabled = false; }
     });

@@ -47,19 +47,24 @@ test('real Codex registers the plugin and loads the installed settings server', 
 
     const listed = codexJson(['plugin','list','--marketplace','wecom-local','--json']);
     const installed = listed.installed.find(row => row.pluginId === 'wecom-codex@wecom-local');
-    assert.equal(installed.version, '0.4.0');
+    assert.equal(installed.version, '0.6.0');
     assert.equal(installed.enabled, true);
 
     const cached = join(process.env.CODEX_HOME, 'plugins', 'cache', 'wecom-local', 'wecom-codex', installed.version);
     const mcp = JSON.parse(await readFile(join(cached,'.mcp.json'), 'utf8')).mcpServers['wecom-settings'];
     if (process.platform === 'win32') {
       assert.equal(mcp.command, process.execPath);
-      assert.equal(mcp.args[0], join(root, 'wecom-codex','runtime','settings-server.mjs'));
+      assert.deepEqual(mcp.args, [join(root, 'wecom-codex', 'runtime', 'settings-server.mjs')]);
+    } else {
+      assert.equal(mcp.command, '/bin/sh');
+      assert.deepEqual(mcp.args, [join(root, 'wecom-codex', 'runtime', 'start-settings.sh')]);
     }
-    const args = mcp.args.map(arg => arg.replace('\${PLUGIN_ROOT}',cached));
     const input = JSON.stringify({jsonrpc:'2.0',id:1,method:'server/discover',params:{}}) + '\\n';
-    const settings = JSON.parse(execFileSync(mcp.command, args, {input, encoding:'utf8',windowsHide:true,timeout:10000}));
+    const settings = JSON.parse(execFileSync(mcp.command, mcp.args, {
+      input, encoding: 'utf8', windowsHide: true, timeout: 10000,
+    }));
     assert.equal(settings.result.resultType, 'complete');
+    assert.equal(settings.result.capabilities.extensions['openai/settings'].readTool, 'wecom.settings.entry');
 
     if (process.platform === 'win32') {
       const hooks = JSON.parse(await readFile(join(cached,'hooks','hooks.json'), 'utf8'));
