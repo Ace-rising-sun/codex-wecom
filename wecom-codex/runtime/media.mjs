@@ -23,8 +23,8 @@ function localPath(target, workspace) {
       const path = fileURLToPath(url);
       return extname(path) && !/:\d+(?::\d+)?$/u.test(path) ? path : undefined;
     }
-    if (/^[a-z][a-z\d+.-]*:/iu.test(value) && !/^[a-z]:[\\/]/iu.test(value)) return;
     const decoded = decodeURIComponent(value);
+    if (/^[a-z][a-z\d+.-]*:/iu.test(decoded) && !/^[a-z]:[\\/]/iu.test(decoded)) return;
     // Source citations and anchors describe locations, not deliverable files.
     if (/[?#]|:\d+(?::\d+)?$/u.test(decoded) || !extname(decoded)) return;
     return resolve(workspace, decoded);

@@ -106,6 +106,8 @@ node wecom-codex/runtime/manage.mjs status
 
 在项目根目录运行检查。测试使用临时数据，无需配置企微机器人。
 
+macOS 和 Windows 持续同步维护，使用同一份源码和版本号。每次发布必须通过两种系统与 Node.js 22/24 的四组 CI，包括各自安装器、设置加载及后台服务验证；单组失败不会取消其他组。CI 验证与真实企微收发验收分别记录。
+
 ```sh
 node --check install.mjs
 node scripts/check-public-source.mjs
