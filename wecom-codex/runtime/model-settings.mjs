@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { directory, prepareDirectory, readJson, saveJson } from './local.mjs';
 import { defaultCollectionLimits, validateCollectionLimits } from './collection.mjs';
+import { memoryDirectory } from './memory.mjs';
 
 export const defaultModelSettings = Object.freeze({ model: 'gpt-6.2-sol', reasoningEffort: 'high' });
 export const efforts = Object.freeze(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
@@ -25,8 +26,19 @@ export const messageModes = Object.freeze({
   immediate: '逐条处理',
   steer: '运行中补充',
 });
+export const defaultMemorySettings = Object.freeze({ enabled: true, autoMemory: false,
+  capacity: 100, directory: join(directory, 'memory') });
+export function validateMemorySettings(value = defaultMemorySettings) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)
+    || Object.keys(value).some(key => !Object.hasOwn(defaultMemorySettings, key))) throw new Error('记忆设置格式无效。');
+  const result = { ...defaultMemorySettings, ...value };
+  if (typeof result.enabled !== 'boolean' || typeof result.autoMemory !== 'boolean') throw new Error('请选择记忆及自动整理的开关。');
+  if (!Number.isInteger(result.capacity) || result.capacity < 1 || result.capacity > 1000) throw new Error('记忆容量需为 1 到 1000 条。');
+  result.directory = memoryDirectory(result.directory);
+  return result;
+}
 const defaultPreferences = { persona: { style: 'default', instructions: '' }, localNotices: true,
-  taskTimeoutMinutes: 0, messageMode: 'immediate', collectionLimits: defaultCollectionLimits };
+  taskTimeoutMinutes: 0, messageMode: 'immediate', collectionLimits: defaultCollectionLimits, memory: defaultMemorySettings };
 
 function validatePreferences(values) {
   const { persona, localNotices, taskTimeoutMinutes = 0, messageMode = 'immediate' } = values;
@@ -44,7 +56,7 @@ function validatePreferences(values) {
     throw new Error('请选择有效的消息处理方式。');
   }
   return { persona: { style: persona.style, instructions }, localNotices, taskTimeoutMinutes, messageMode,
-    collectionLimits: validateCollectionLimits(values.collectionLimits) };
+    collectionLimits: validateCollectionLimits(values.collectionLimits), memory: validateMemorySettings(values.memory) };
 }
 
 export async function readPreferences() {
@@ -57,6 +69,10 @@ export async function updatePreferences(changes) {
   if (Object.hasOwn(changes, 'collectionLimits')) {
     validateCollectionLimits(changes.collectionLimits);
     changes = { ...changes, collectionLimits: { ...current.collectionLimits, ...changes.collectionLimits } };
+  }
+  if (Object.hasOwn(changes, 'memory')) {
+    validateMemorySettings(changes.memory);
+    changes = { ...changes, memory: { ...current.memory, ...changes.memory } };
   }
   const values = validatePreferences({ ...current, ...changes });
   await prepareDirectory();

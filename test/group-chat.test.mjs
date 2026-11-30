@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
@@ -131,7 +131,7 @@ const appServer = `  const { createInterface } = require('node:readline');
   });
 `;
 
-test('enabled groups keep their own Codex threads and receive only their own results', { timeout: 15_000 }, async t => {
+test('enabled groups keep their own Codex threads, memory and delivery', { timeout: 30_000 }, async t => {
   const windows = process.platform === 'win32';
   const home = await realpath(await mkdtemp(join(windows ? tmpdir() : '/tmp', 'wx-test-')));
   t.after(() => rm(home, { recursive: true, force: true, maxRetries: 4 }));
@@ -146,8 +146,8 @@ test('enabled groups keep their own Codex threads and receive only their own res
   const stateFile = join(dataDir, 'state.json');
   await Promise.all([mkdir(dataDir, { recursive: true }), mkdir(sdkDir, { recursive: true })]);
   await Promise.all([
-    cp(new URL('../wecom-codex/runtime', import.meta.url), join(home, 'runtime'), { recursive: true }),
-    cp(new URL('../wecom-codex/skills', import.meta.url), join(home, 'skills'), { recursive: true }),
+    cp(new URL('../wecom-codex/runtime', import.meta.url), join(home, 'package', 'runtime'), { recursive: true }),
+    cp(new URL('../wecom-codex/skills', import.meta.url), join(home, 'package', 'skills'), { recursive: true }),
     writeFile(codex, appServer, { mode: 0o700 }),
     writeFile(join(sdkDir, 'package.json'), JSON.stringify({ exports: './index.mjs' })),
     writeFile(join(sdkDir, 'index.mjs'), sdk),
@@ -163,7 +163,7 @@ test('enabled groups keep their own Codex threads and receive only their own res
     })),
   ]);
   const child = spawn(process.execPath, ['--import', pathToFileURL(join(home, 'test-clock.mjs')).href,
-    join(home, 'runtime', 'bridge.mjs')], {
+    join(home, 'package', 'runtime', 'bridge.mjs')], {
     env: { ...process.env, HOME: home, USERPROFILE: home, LOCALAPPDATA: home }, stdio: ['pipe', 'pipe', 'pipe'],
   });
   const exited = once(child, 'exit');
@@ -210,6 +210,17 @@ test('enabled groups keep their own Codex threads and receive only their own res
     assert.fail(`Turn ${name} did not start`);
   }
   const release = name => writeFile(join(home, 'release-' + name), '');
+  function localControl(path, data = {}) {
+    return new Promise((resolve, reject) => {
+      const headers = windows ? { Authorization: `Bearer ${controlKey}` } : {};
+      const client = request({ socketPath, path, method: 'POST', headers }, response => {
+        let body = '';
+        response.setEncoding('utf8').on('data', chunk => { body += chunk; });
+        response.once('end', () => resolve(JSON.parse(body)));
+      });
+      client.once('error', reject); client.end(JSON.stringify(data));
+    });
+  }
   function hook(turnId, sessionId = 'local-desktop-thread', authenticated = true) {
     return new Promise((resolve, reject) => {
       const headers = windows && authenticated ? { Authorization: `Bearer ${controlKey}` } : {};
@@ -290,6 +301,59 @@ test('enabled groups keep their own Codex threads and receive only their own res
     assert.notEqual(guest, second);
     assert.equal(await result('guest-dm-next', '私聊续接', '私聊续接', undefined, 'other'), guest);
     assert.match(await command('guest-approve', '/approve 123456', undefined, 'other'), /配对账号/);
+
+    // Private memory is per sender; shared group memory never imports any private entry.
+    assert.match(await command('remember-owner', '/remember --always OWNER_PRIVATE_ONLY'), /已记住 M0001/u);
+    assert.match(await command('remember-group', '@机器人 /remember --always GROUP_ONLY', 'group-b'), /已记住 M0001/u);
+    assert.match(await command('remember-guest', '/remember --always GUEST_PRIVATE_ONLY', undefined, 'other'), /已记住 M0001/u);
+    assert.match(await command('guest-group-memory-write', '@机器人 /remember DENIED_GROUP_WRITE', 'group-b', 'other'), /配对账号管理/u);
+    await result('recall-owner', '验证本人记忆', '验证本人记忆');
+    const readMemoryContext = async () => JSON.parse(await readFile(join(home, 'last-turn-context.json')))['wecom-codex-memory'].value;
+    assert.match(await readMemoryContext(), /OWNER_PRIVATE_ONLY/u);
+    assert.doesNotMatch(await readMemoryContext(), /GUEST_PRIVATE_ONLY|GROUP_ONLY/u);
+    await result('recall-group', '@机器人 验证群记忆', '验证群记忆', 'group-b', 'other');
+    assert.match(await readMemoryContext(), /GROUP_ONLY/u);
+    assert.doesNotMatch(await readMemoryContext(), /OWNER_PRIVATE_ONLY|GUEST_PRIVATE_ONLY/u);
+    await result('recall-guest', '验证成员私聊记忆', '验证成员私聊记忆', undefined, 'other');
+    assert.match(await readMemoryContext(), /GUEST_PRIVATE_ONLY/u);
+    assert.doesNotMatch(await readMemoryContext(), /OWNER_PRIVATE_ONLY|GROUP_ONLY/u);
+
+    await command('freeze-memory', 'hold-memory-freeze'); await waitStarted('hold-memory-freeze');
+    assert.match(await command('edit-during-task', '/memory update M0001 OWNER_UPDATED'), /已更新/u);
+    assert.match(await command('used-during-task', '/memory used'), /OWNER_PRIVATE_ONLY/u);
+    await release('hold-memory-freeze');
+    await waitFor(event => event.type === 'message' && event.text?.endsWith('hold-memory-freeze'));
+    await result('updated-memory', '更新后新一轮', '更新后新一轮');
+    assert.match(await readMemoryContext(), /OWNER_UPDATED/u);
+    assert.match(await command('forget-owner', '/forget M0001'), /已删除/u);
+    await result('deleted-memory', '删除后新一轮', '删除后新一轮');
+    assert.doesNotMatch(await readMemoryContext(), /OWNER_PRIVATE_ONLY|OWNER_UPDATED/u);
+
+    send('voice-memory', '', undefined, 'paired', { msgtype: 'voice', voice: { content: '记住：VOICE_NOT_YET_SAVED' } });
+    const pendingVoice = (await waitFor(event => event.type === 'reply' && event.id === 'voice-memory')).text;
+    const code = pendingVoice.match(/\/memory confirm (\d{6})/u)[1];
+    assert.doesNotMatch(await command('voice-before-confirm', '/memory list'), /VOICE_NOT_YET_SAVED/u);
+    assert.match(await command('foreign-voice-confirm', '/memory confirm ' + code, undefined, 'other'), /无效或已过期/u);
+    assert.match(await command('voice-confirm', '/memory confirm ' + code), /已记住/u);
+    const ownerMemory = await localControl('/memory/list');
+    assert.ok(ownerMemory.entries.some(entry => entry.text === 'VOICE_NOT_YET_SAVED'));
+    assert.equal(ownerMemory.contexts.length, 2); // Owner private + enabled group, never other members' private memory.
+    const groupContext = ownerMemory.contexts.find(context => context.group);
+    const exported = await localControl('/memory/export', { contextKey: ownerMemory.contextKey });
+    const wrongRestore = await localControl('/memory/change', { contextKey: groupContext.key, expectedWorkspace: ownerMemory.scope,
+      requestId: randomUUID(), action: 'restore', document: exported.text });
+    assert.match(wrongRestore.error, /账号不匹配/u);
+    const stale = await localControl('/memory/change', { contextKey: ownerMemory.contextKey, expectedWorkspace: 'workspace:' + '0'.repeat(64),
+      requestId: randomUUID(), action: 'add', text: 'STALE_FORM' });
+    assert.match(stale.error, /表单已变化/u);
+    const migrated = join(home, 'private-memory');
+    assert.ok((await localControl('/memory/settings', { directory: migrated })).memory);
+    assert.equal((await localControl('/memory/list')).entries.length, ownerMemory.entries.length);
+    send('protected-memory-file', '/file private-memory/' + ownerMemory.contextKey + '.json');
+    assert.match((await waitFor(event => event.type === 'reply' && event.id === 'protected-memory-file')).text, /不可读|可交付范围/u);
+    send('export-memory', '/memory export json');
+    await waitFor(event => event.type === 'media' && event.to === 'paired' && event.media === 'wecom-memory.json');
+
     // An independent chat starts immediately. The same chat and the third chat remain queued.
     assert.match(await command('parallel-private', 'hold-private'), /正在处理/);
     assert.equal(await waitStarted('hold-private'), 'existing-private');

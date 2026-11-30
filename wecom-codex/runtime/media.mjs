@@ -118,8 +118,8 @@ export function deliveryContext(outputDirectory) {
 }
 
 export class MediaDelivery {
-  constructor({ workspace, privateDirectory, outputDirectory, inputs, journal, client, recipient, maySend, log = () => {} }) {
-    Object.assign(this, { workspace, privateDirectory, outputDirectory, inputs, journal, client, recipient, maySend, log });
+  constructor({ workspace, privateDirectory, protectedDirectories = () => [], outputDirectory, inputs, journal, client, recipient, maySend, log = () => {} }) {
+    Object.assign(this, { workspace, privateDirectory, protectedDirectories, outputDirectory, inputs, journal, client, recipient, maySend, log });
   }
 
   async read(path) {
@@ -131,6 +131,11 @@ export class MediaDelivery {
       throw new Error('可交付目录在任务开始后发生变化');
     }
     const ownFile = inside(outputDirectory, absolute) || this.inputs.has(absolute);
+    const protectedRoots = await Promise.all(this.protectedDirectories().map(path => realpath(path).catch(error => {
+      if (error.code === 'ENOENT') return resolve(path);
+      throw error;
+    })));
+    if (protectedRoots.some(root => inside(root, absolute))) throw new Error('记忆存储不能作为普通任务附件发送，请使用记忆导出。');
     if (sensitive(path) || sensitive(absolute) || (!ownFile && (!inside(workspace, absolute) || inside(privateDirectory, absolute)))) {
       throw new Error('文件不在本轮可交付范围内');
     }

@@ -1,14 +1,15 @@
 import { constants, generateKeyPairSync, privateDecrypt, randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { configureBot, readBotSettings } from './bot-settings.mjs';
 import { checkCliAuthorization, cliStatus } from './cli.mjs';
 import { listHistory, openHistoryThread } from './history.mjs';
 import { collectionFields } from './collection.mjs';
+import { control, readBridgeStatus } from './local.mjs';
+import { readAppView } from './app-view.mjs';
 import { efforts, maxTaskTimeoutMinutes, memberAccessModes, messageModes, personaLimit, personaStyles, readMemberAccess, readModelSettings,
   readPreferences, updateMemberAccess, updateModelSettings, updatePreferences } from './model-settings.mjs';
 
-const serverInfo = { name: 'wecom-settings', version: '0.10.0' };
+const serverInfo = { name: 'wecom-settings', version: '0.11.0' };
 const resourceUri = 'ui://wecom-codex/settings';
 const resource = { uri: resourceUri, name: '企微 Codex 设置', mimeType: 'text/html;profile=mcp-app' };
 const historyUri = 'ui://wecom-codex/history';
@@ -32,9 +33,22 @@ const fields = {
     oneOf: Object.entries(messageModes).map(([value, title]) => ({ const: value, title })) },
   taskTimeoutMinutes: { type: 'integer', title: '执行时限（分钟）', minimum: 0, maximum: maxTaskTimeoutMinutes },
   collectionLimits: { ...object(collectionFields), title: '材料收集' },
+  memory: { ...object({ enabled: { type: 'boolean' }, autoMemory: { type: 'boolean' },
+    capacity: { type: 'integer', minimum: 1, maximum: 1000 }, directory: { type: 'string' } }), title: '助手记忆' },
 };
 const appOnly = { ui: { visibility: ['app'] } };
 const tools = [
+  { name: 'wecom.memory.list', title: '读取助手记忆', inputSchema: object({ contextKey: { type: 'string', pattern: '^[a-f0-9]{64}$' } }),
+    annotations: { readOnlyHint: true }, _meta: appOnly },
+  { name: 'wecom.memory.export', title: '导出助手记忆', inputSchema: object({ contextKey: { type: 'string', pattern: '^[a-f0-9]{64}$' },
+    format: { type: 'string', enum: ['json', 'md'] } }), annotations: { readOnlyHint: true }, _meta: appOnly },
+  { name: 'wecom.memory.change', title: '管理助手记忆', inputSchema: { ...object({ requestId: { type: 'string' },
+    contextKey: { type: 'string', pattern: '^[a-f0-9]{64}$' }, expectedWorkspace: { type: 'string', pattern: '^workspace:[a-f0-9]{64}$' },
+    action: { type: 'string', enum: ['add', 'update', 'delete', 'restore', 'accept', 'dismiss', 'undo'] }, id: { type: 'string' },
+    text: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } }, mode: { type: 'string', enum: ['always', 'relevant'] },
+    scope: { type: 'string', enum: ['global', 'workspace'] }, category: { type: 'string', enum: ['fact', 'preference'] },
+    expectedRevision: { type: 'integer', minimum: 1 }, document: { type: 'string' } }),
+    required: ['requestId', 'contextKey', 'expectedWorkspace', 'action'] }, _meta: appOnly },
   {
     name: 'wecom.cli.status', title: '查看企微办公授权', inputSchema: object({}),
     annotations: { readOnlyHint: true }, _meta: appOnly,
@@ -63,7 +77,7 @@ const tools = [
   },
   {
     name: opener, title: '打开设置',
-    description: '打开 Codex 桌面端的企微配置表单，用于设置模型、执行、回复、通知、使用权限和机器人。',
+    description: '打开 Codex 桌面端的企微设置弹窗，管理连接、模型、执行、收集、回复、助手记忆和权限。',
     inputSchema: object({}),
     annotations: { readOnlyHint: true },
     _meta: {
@@ -106,6 +120,16 @@ const keys = new Map();
 let savingBot = false;
 let savingSettings = Promise.resolve();
 
+async function memoryControl(path, args) {
+  try { return await control(path, args); }
+  catch (error) {
+    if (['ENOENT', 'ECONNREFUSED', 'ECONNRESET'].includes(error.code)) {
+      throw new Error('企微后台尚未连接，请先配置机器人并完成配对，再管理记忆。', { cause: error });
+    }
+    throw error;
+  }
+}
+
 async function readSettings() {
   const [model, memberAccess, preferences] = await Promise.all([readModelSettings(), readMemberAccess(), readPreferences()]);
   return { ...model, memberAccess, ...preferences };
@@ -144,6 +168,9 @@ function readSecret({ token, sealedSecret = '' }) {
 
 async function callTool(name, args) {
   switch (name) {
+    case 'wecom.memory.list': return memoryControl('/memory/list', args);
+    case 'wecom.memory.export': return memoryControl('/memory/export', args);
+    case 'wecom.memory.change': return memoryControl('/memory/change', args);
     case 'wecom.cli.status': return cliStatus();
     case 'wecom.cli.check': await checkCliAuthorization({ force: true }); return cliStatus();
     case nativeSettings.readTool: return {
@@ -158,7 +185,10 @@ async function callTool(name, args) {
       if (!changes || typeof changes !== 'object' || Array.isArray(changes)) throw new Error('请选择要更新的企微设置。');
       const update = savingSettings.then(async () => {
         const keys = Object.keys(changes);
-        if (Object.hasOwn(changes, 'memberAccess')) {
+        if (Object.hasOwn(changes, 'memory')) {
+          if (keys.length !== 1) throw new Error('请单独保存助手记忆设置。');
+          await memoryControl('/memory/settings', changes.memory);
+        } else if (Object.hasOwn(changes, 'memberAccess')) {
           if (keys.length !== 1) throw new Error('请单独保存使用权限。');
           await updateMemberAccess(changes.memberAccess);
         } else if (Object.hasOwn(changes, 'collectionLimits')) {
@@ -184,7 +214,7 @@ async function callTool(name, args) {
     case historyView: return { opened: true };
     case 'wecom.history.list': return listHistory(args.cursor);
     case 'wecom.history.openThread': return openHistoryThread(args.id);
-    case 'wecom.settings.botRead': return { ...await readBotSettings(), ...newCredentialKey() };
+    case 'wecom.settings.botRead': return { ...await readBotSettings(), ...newCredentialKey(), status: await readBridgeStatus() };
     case 'wecom.settings.botSave': {
       if (savingBot) throw new Error('连接配置正在保存，请稍后再试。');
       savingBot = true;
@@ -221,10 +251,10 @@ async function dispatch(method, params) {
     case 'resources/templates/list': return { resourceTemplates: [] };
     case 'resources/read':
       if (params.uri === historyUri) {
-        return { contents: [{ ...historyResource, text: await readFile(new URL('history.html', import.meta.url), 'utf8') }] };
+        return { contents: [{ ...historyResource, text: await readAppView('history') }] };
       }
       if (params.uri !== resourceUri) throw new Error('找不到设置界面。');
-      return { contents: [{ ...resource, text: await readFile(new URL('settings.html', import.meta.url), 'utf8') }] };
+      return { contents: [{ ...resource, text: await readAppView('settings') }] };
     case 'tools/call':
       try {
         const structuredContent = await callTool(params.name, params.arguments ?? {});

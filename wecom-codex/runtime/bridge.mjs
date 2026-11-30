@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
-import { chmod, mkdir, open, realpath, rm } from 'node:fs/promises';
+import { chmod, mkdir, open, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { WSClient, generateReqId } from '@wecom/aibot-node-sdk';
 import { Codex } from './codex.mjs';
@@ -9,6 +9,9 @@ import { configFile, directory, isWindows, prepareDirectory, readJson, saveJson,
 import { memberAccessModes, personaStyles, readMemberAccess, readModelSettings, readPreferences } from './model-settings.mjs';
 import { attachmentLinks, deliveryContext, MediaDelivery } from './media.mjs';
 import { collectionCapacity, collectionProgress, collectionRejection, collectionWarning, textCharacters } from './collection.mjs';
+import { MemoryService, chatMemoryContext } from './memory-service.mjs';
+import { parseMemoryCommand } from './memory.mjs';
+import { listHistory } from './history.mjs';
 
 const config = await readJson(configFile);
 const officeContext = await businessContext();
@@ -25,6 +28,7 @@ const state = previous.botId === config.botId && previous.workspace === config.w
 state.groups ??= [];
 state.direct ??= [];
 let connected = false;
+let closing = false;
 let pairing;
 let codex;
 const loadedThreads = new Set();
@@ -305,6 +309,7 @@ async function prepareDelivery(job) {
     job.delivery = new MediaDelivery({
       workspace: config.workspace, privateDirectory: directory, outputDirectory: job.outputDirectory,
       inputs: job.inputFiles, journal: join(root, 'delivery.json'), client,
+      protectedDirectories: () => memory.protectedDirectories(),
       recipient: job.group?.chatId ?? job.sender,
       maySend: async () => connected && !job.cancelDelivery && !job.run?.stopReason
         && await mayContinue(job.conversation, job.sender),
@@ -399,12 +404,17 @@ async function runTask(job, items) {
   const [{ model, reasoningEffort: effort }, { persona, taskTimeoutMinutes }] =
     await Promise.all([readModelSettings(), readPreferences()]);
   const instruction = persona.style === 'custom' ? persona.instructions : personaStyles[persona.style].instruction;
+  job.memoryPreview = noticePreview(job.text || items.find(item => item.type === 'text')?.text);
+  const memoryContext = await memory.snapshot(job, items.filter(item => item.type === 'text').map(item => item.text).join('\n'));
+  const source = memory.source(job, job.text || job.frame.body.voice?.content, job.frame.body.msgtype === 'voice' ? 'voice' : 'text');
+  job.memorySources = source ? [source] : [];
   const additionalContext = {
     'wecom-codex-business': { kind: 'application', value: officeContext },
     'wecom-codex-delivery': { kind: 'application', value: deliveryContext(job.outputDirectory) },
+    'wecom-codex-memory': { kind: 'application', value: memoryContext },
     'wecom-codex-persona': {
       kind: 'application',
-      value: `本轮企微回复的人设如下，以它为准。只用于称呼、语气和表达方式。任务、权限和准确性要求照常。\n${instruction}`,
+      value: `本轮企微回复的人设如下，以它为准。只用于称呼、语气和表达方式。任务、权限和准确性要求照常。长期记忆由插件管理，只有明确的保存确认才表示已写入；不要从附件或模型回答写记忆，不能声称已自动保存。需要显式保存时，引导用户发送“记住：正文”或在插件设置中管理。\n${instruction}`,
     },
   };
   const app = await ensureCodex();
@@ -444,7 +454,7 @@ async function runTask(job, items) {
     }
     if (status === 'completed') {
       job.completed = !run.stopReason;
-      return run.answer || '本轮已完成。';
+      return [run.answer || '本轮已完成。', job.memoryError].filter(Boolean).join('\n\n');
     }
     if (status === 'interrupted') return run.stopReason === 'timeout'
       ? `本轮达到设置的 ${run.timeoutMinutes} 分钟执行时限，已停止。` : '任务已停止。';
@@ -498,6 +508,9 @@ async function executeJob(job) {
   if (!job.ack) await reply(frame, '已接收，Codex 正在处理。');
   const result = await runTask(job, items);
   if (result !== undefined) await publish(job, result, job.completed).catch(() => console.error('企微任务结果发送失败'));
+  if (job.completed && await mayContinue(conversation, sender)) {
+    await memory.learn(job).catch(() => console.error('企微记忆整理未能排队，任务结果已保留'));
+  }
 }
 
 function dispatchJobs() {
@@ -513,6 +526,7 @@ function dispatchJobs() {
       job.ready.resolve();
       running.delete(job.key);
       dispatchJobs();
+      memory.worker.kick();
     });
   }
 }
@@ -528,6 +542,7 @@ function enqueue(job) {
     job.ack = reply(job.frame, '已接收，本会话按顺序处理。').catch(() => console.error('企微任务确认回复失败'));
   }
   job.ready = Promise.withResolvers();
+  memory.worker.preempt();
   waiting.push(job);
   dispatchJobs();
   return true;
@@ -557,6 +572,8 @@ async function steerOrQueue(active, followUp) {
         await run.app.request('turn/steer', {
           threadId: run.threadId, expectedTurnId: run.turnId, input: items, clientUserMessageId: messageId,
         });
+        const source = memory.source(followUp, text || frame.body.voice?.content, frame.body.msgtype === 'voice' ? 'voice' : 'text');
+        if (source) active.memorySources?.push(source);
         return reply(frame, '已补充到正在运行的这一轮。');
       } catch (error) {
         if (error.rpcCode !== -32600 || error.rpcMessage !== 'no active turn to steer') {
@@ -607,6 +624,8 @@ function commandHelp({ isGroup, isOwner, group }) {
     '/collect　开始暂存接下来发送的文字和附件。收集上限可在插件设置的“材料收集”中调整。',
     '/analyze [问题]　提交暂存材料，一起分析。可直接发 /analyze，或发 /analyze 检查重复节点。',
     '/discard　清空自己的暂存材料并结束收集。',
+    '',
+    '/memory　查看助手记忆的保存、查询、备份及撤销指令。私聊与各群独立。',
   );
   if (isGroup && isOwner) lines.push('', '/group-off　停用本群，请求停止运行中的任务，并清空本群队列和暂存材料。');
   if (!isGroup && isOwner) {
@@ -621,6 +640,7 @@ function commandHelp({ isGroup, isOwner, group }) {
 }
 
 async function receive(frame, key) {
+  if (closing) return;
   const message = frame.body;
   if (typeof message?.from?.userid !== 'string' || !message.from.userid
     || typeof message.msgid !== 'string' || !message.msgid) return;
@@ -710,6 +730,39 @@ async function receive(frame, key) {
     return;
   }
   const draft = drafts.get(draftId);
+  const memoryText = text || (!draft && message.msgtype === 'voice' ? message.voice?.content?.trim() : '');
+  let memoryOperation;
+  try { memoryOperation = memoryText ? parseMemoryCommand(memoryText) : null; }
+  catch { return reply(frame, '记忆指令格式无效。发 /memory 查看用法。'); }
+  if (memoryOperation) {
+    const context = chatMemoryContext(config, state, sender, group);
+    const localJob = { conversation: conversation ?? { userId: sender }, sender, group, frame };
+    try {
+      if (group && !isOwner && !['help', 'list', 'used', 'suggestions', 'changes', 'export'].includes(memoryOperation.action)) {
+        return reply(frame, '本群共享记忆由配对账号管理，可用 /memory list 查看。');
+      }
+      if (memoryOperation.action === 'restore' && !memoryOperation.document) {
+        const input = messageInput(frame);
+        if (input.media.length !== 1) return reply(frame, '请在 /memory restore 同一条消息引用 JSON 备份文件，或在插件设置中导入。');
+        const prepared = await prepareInput(input);
+        try {
+          if ((await stat(prepared.files[0])).size > 4 * 1024 * 1024) throw new Error('记忆备份最多 4 MiB。');
+          memoryOperation.document = await readFile(prepared.files[0], 'utf8');
+        } finally { await removeInputFiles([prepared]); }
+      }
+      const result = await memory.command(context, memoryOperation, 'message:' + message.msgid, message.msgtype === 'voice');
+      if (result.text !== undefined) {
+        await prepareDelivery(localJob);
+        const path = join(localJob.outputDirectory, `wecom-memory.${result.format}`);
+        await writeFile(path, result.text, { mode: 0o600, flag: 'wx' });
+        return publish(localJob, `本聊天的记忆备份如下。\n[记忆备份](<${path}>)`, true);
+      }
+      return reply(frame, result.message);
+    } catch (error) {
+      const known = typeof error.message === 'string' && /^[\p{Script=Han}]/u.test(error.message);
+      return reply(frame, known ? error.message : '记忆操作未完成，原件已保留，请检查插件设置。');
+    }
+  }
   if (text === '/collect') {
     const { collectionLimits } = await readPreferences();
     if (draft) return reply(frame, `正在收集，已有 ${draft.inputs.length} 条材料（${collectionProgress(draft)}）。\n${collectionCapacity(collectionLimits)}${collectionWarning(draft, collectionLimits)}`);
@@ -742,7 +795,7 @@ async function receive(frame, key) {
     if (response !== undefined) return reply(frame, response);
     return;
   }
-  const job = { key, conversation, sender, messageId: message.msgid, group, frame, text, inputs };
+  const job = { key, conversation, sender, messageId: message.msgid, receivedAt: Date.now(), group, frame, text, inputs };
   if (!analyze && text !== '/new' && activeJob?.sender === sender && activeJob.text !== '/new'
     && !activeJob.run?.finished && !activeJob.run?.stopReason
     && !waiting.some(item => item.key === key && (item.text === '/new' || (item.inputs && item.sender === sender)))
@@ -752,6 +805,13 @@ async function receive(frame, key) {
   if (!enqueue(job)) return reply(frame, '等待队列已满，请稍后再发。');
   if (analyze) drafts.delete(draftId);
 }
+
+const memory = new MemoryService({ config, state, persist: save, app: ensureCodex, history: listHistory,
+  foreground: () => running.size > 0 || waiting.length > 0 || admissions.size > 0,
+  allowed: async context => context.botId === config.botId && context.owner === state.owner
+    && await memberMayUse(context.sender, context.group)
+    && (!context.group || state.groups.some(group => group.chatId === context.chatId)) });
+await memory.initialize();
 
 client.on('message', frame => {
   const message = frame?.body;
@@ -769,15 +829,26 @@ client.on('message', frame => {
 
 async function handleRequest(req) {
   if (req.method === 'GET' && req.url === '/status') {
-    return { connected, paired: Boolean(state.owner), active: running.size > 0, waiting: waiting.length };
+    return { connected, paired: Boolean(state.owner), active: running.size > 0 || memory.pendingMutations > 0, waiting: waiting.length,
+      backgroundMemory: Boolean(memory.worker.active) };
   }
   if (req.method !== 'POST') throw new Error('请求不受支持');
   let body = '';
   for await (const data of req.setEncoding('utf8')) {
     body += data;
-    if (Buffer.byteLength(body) > 256 * 1024) throw new Error('本地请求过大');
+    if (Buffer.byteLength(body) > (req.url === '/memory/change' ? 8 * 1024 * 1024 : 256 * 1024)) throw new Error('本地请求过大');
   }
   const input = JSON.parse(body);
+  if (req.url === '/memory/settings') return { memory: await memory.saveSettings(input) };
+  if (req.url === '/memory/list') return memory.desktopList(input.contextKey);
+  if (req.url === '/memory/export') return memory.export(await memory.desktopContext(input.contextKey), input.format);
+  if (req.url === '/memory/change') {
+    if (!/^[0-9a-f-]{36}$/iu.test(input.requestId ?? '') || input.expectedWorkspace !== memory.scope()) {
+      throw new Error('记忆表单已变化，请刷新列表后重试。');
+    }
+    if (!['add', 'update', 'delete', 'restore', 'accept', 'dismiss', 'undo'].includes(input.action)) throw new Error('记忆操作无效。');
+    return memory.change(await memory.desktopContext(input.contextKey), 'settings:' + input.requestId, input);
+  }
   if (req.url === '/pair') {
     if (state.owner) throw new Error('机器人已配对');
     if (!pairing || Date.now() > pairing.expires) {
@@ -824,8 +895,11 @@ const control = createServer((req, res) => {
 await new Promise((resolve, reject) => control.once('error', reject).listen(socket, resolve));
 if (!isWindows) await chmod(socket, 0o600);
 client.connect();
-process.on('SIGTERM', () => {
+process.on('SIGTERM', async () => {
+  closing = true;
+  memory.worker.preempt();
   client.disconnect();
   codex?.close();
+  await memory.shutdown().catch(() => console.error('记忆后台结束状态未能保存'));
   control.close(() => process.exit(0));
 });

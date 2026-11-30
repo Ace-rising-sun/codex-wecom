@@ -6,6 +6,7 @@
   <title>会话历史</title>
   <style>
     :root { color-scheme: light dark; font: 14px/1.5 system-ui, sans-serif; }
+    html { scrollbar-gutter: stable; }
     body { margin: 0; color: var(--color-text-primary, CanvasText); background: transparent; }
     main { max-width: 640px; margin: auto; padding: 20px; }
     h1 { margin: 0 0 12px; font-size: 18px; }
@@ -32,6 +33,7 @@
     <p id="status" role="status">正在读取会话…</p>
     <button id="more" type="button" hidden>加载更多</button>
   </main>
+  <script id="app-layout"></script>
   <script>
     'use strict';
 
@@ -127,8 +129,9 @@
     request('ui/initialize', { appInfo: { name: 'wecom-codex-history', version: '1.0.0' }, appCapabilities: {}, protocolVersion: '2026-01-26' })
       .then(() => {
         emit({ method: 'ui/notifications/initialized' });
-        new ResizeObserver(() => emit({ method: 'ui/notifications/size-changed', params: { height: document.body.scrollHeight } }))
-          .observe(document.body);
+        const stopSizeUpdates = observeAppContentSize(document.querySelector('main'), height =>
+          emit({ method: 'ui/notifications/size-changed', params: { height } }));
+        window.addEventListener('pagehide', stopSizeUpdates, { once: true });
         return loadPage();
       })
       .catch(error => { status.textContent = error.message; });

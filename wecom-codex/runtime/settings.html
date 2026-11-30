@@ -1,41 +1,97 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>企微 Codex 设置</title>
-  <style>
-    :root { color-scheme: light dark; font: 14px/1.5 system-ui, sans-serif; }
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>企微 Codex 设置</title>
+<style>
+    :root { color-scheme: light dark; font: 14px/1.6 system-ui, sans-serif; --accent: #16834e; --line: color-mix(in srgb, currentColor 13%, transparent); --muted: var(--color-text-secondary, color-mix(in srgb, currentColor 66%, transparent)); }
+    html { scrollbar-gutter: stable; }
+    * { box-sizing: border-box; }
     body { margin: 0; color: var(--color-text-primary, CanvasText); background: transparent; }
-    main { box-sizing: border-box; max-width: 640px; margin: auto; padding: 20px; }
-    form { display: grid; gap: 14px; margin: 0 0 22px; }
-    form + form { border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent); padding-top: 18px; }
-    h2 { font-size: 17px; margin: 0; }
-    p { margin: 0; color: var(--color-text-secondary, currentColor); }
-    label { display: grid; gap: 5px; font-weight: 550; }
+    main { max-width: 720px; margin: auto; padding: 24px; }
+    .page-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
+    h1 { font-size: 21px; letter-spacing: -.4px; margin: 0 0 5px; }
+    p { margin: 0; color: var(--muted); }
+    .connection-pill { flex-shrink: 0; border: 1px solid var(--line); border-radius: 100px; padding: 4px 10px; font-size: 12px; }
+    .connection-pill[data-online="true"] { color: color-mix(in srgb, var(--accent) 70%, CanvasText); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+    .group { margin: 0 0 10px; border: 1px solid var(--line); border-radius: 13px; background: color-mix(in srgb, currentColor 2%, transparent); overflow: clip; }
+    .group > summary { display: flex; align-items: center; gap: 12px; padding: 16px 18px; cursor: pointer; list-style: none; user-select: none; }
+    summary::-webkit-details-marker { display: none; }
+    .group > summary::after { content: ''; width: 7px; height: 7px; flex-shrink: 0; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(45deg); opacity: .5; margin: 0 3px 4px 2px; }
+    .group[open] > summary::after { transform: rotate(225deg); margin-bottom: -4px; }
+    .group > summary:hover { background: color-mix(in srgb, currentColor 4%, transparent); }
+    .summary-copy { display: grid; gap: 3px; flex: 1; min-width: 0; }
+    .summary-copy strong { font-size: 15px; font-weight: 600; }
+    .summary-note { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .dirty-label { font-size: 11px; color: #ad6b14; visibility: hidden; }
+    .group.dirty .dirty-label { visibility: visible; }
+    .group-content { padding: 18px; border-top: 1px solid var(--line); }
+    fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+    form { display: grid; gap: 14px; margin: 0; }
+    .field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+    label { display: grid; gap: 6px; font-weight: 550; min-width: 0; }
     input, select, textarea, button { font: inherit; color: inherit; }
-    input:not([type="checkbox"]), select, textarea { box-sizing: border-box; width: 100%; padding: 8px 10px; border: 1px solid color-mix(in srgb, currentColor 28%, transparent); border-radius: 8px; background: transparent; }
-    textarea { resize: vertical; min-height: 84px; }
-    label[hidden] { display: none; }
+    input:not([type="checkbox"]), select, textarea { width: 100%; padding: 9px 11px; border: 1px solid color-mix(in srgb, currentColor 23%, transparent); border-radius: 8px; background: color-mix(in srgb, Canvas 82%, transparent); }
+    textarea { resize: vertical; min-height: 80px; }
     .switch { grid-template-columns: 1fr auto; align-items: center; }
-    button { justify-self: start; border: 1px solid transparent; border-radius: 8px; padding: 8px 14px; background: var(--color-background-inverse, CanvasText); color: var(--color-text-inverse, Canvas); cursor: pointer; }
-    button:disabled { opacity: .5; cursor: default; }
-    :focus-visible { outline: 2px solid #1b83ff; outline-offset: 2px; }
-    output { min-height: 20px; overflow-wrap: anywhere; }
-  </style>
+    .switch input { appearance: none; -webkit-appearance: none; position: relative; width: 36px; height: 22px; margin: 0;
+      border: 1px solid var(--line); border-radius: 99px; background: color-mix(in srgb, currentColor 16%, transparent); cursor: pointer; }
+    .switch input::before { content: ''; display: block; position: absolute; width: 14px; height: 14px; top: 3px; left: 3px;
+      border-radius: 50%; background: Canvas; box-shadow: 0 1px 3px #0003; }
+    .switch input:checked { background: var(--accent); border-color: var(--accent); }
+    .switch input:checked::before { transform: translateX(14px); background: white; }
+    .hint { font-size: 12px; font-weight: 400; color: var(--muted); }
+    .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
+    button { justify-self: start; border: 1px solid transparent; border-radius: 8px; padding: 8px 13px; background: var(--accent); color: white; cursor: pointer; font-weight: 550; }
+    button.secondary { background: transparent; color: inherit; border-color: var(--line); font-weight: 450; }
+    button.danger { color: #c44444; }
+    button:disabled { opacity: .45; cursor: default; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    output { display: block; min-height: 18px; overflow-wrap: anywhere; white-space: pre-wrap; font-size: 12px; color: var(--muted); }
+    output:empty { display: none; }
+    [hidden] { display: none !important; }
+    .memory-toolbar { display: grid; gap: 12px; margin-bottom: 16px; }
+    .memory-list { display: grid; gap: 10px; max-height: 360px; overflow: auto; margin: 12px 0 20px; }
+    .memory-entry { padding: 13px; border: 1px solid var(--line); border-radius: 9px; }
+    .memory-entry p { color: inherit; white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0 10px; }
+    .memory-entry .meta { font-size: 11px; color: var(--muted); }
+    .memory-entry button { font-size: 12px; padding: 5px 9px; }
+    .subsection { border-top: 1px solid var(--line); padding-top: 16px; margin-top: 20px; }
+    .subsection > summary { cursor: pointer; font-weight: 550; margin-bottom: 12px; }
+    .subsection h3, .editor-title { margin: 0 0 12px; font-size: 14px; }
+    .empty-state { padding: 24px 12px; text-align: center; color: var(--muted); border: 1px dashed var(--line); border-radius: 9px; }
+    .memory-list:empty { display: none; }
+    @media(max-width: 480px) { main { padding: 16px; } .field-grid { grid-template-columns: 1fr; } .page-header { flex-direction: column; gap: 10px; } }
+    @media(prefers-reduced-motion: no-preference) { button, summary { transition: background-color 120ms ease; } }
+</style>
 </head>
 <body>
   <main>
-    <form id="model-form">
-      <h2>企微 Codex 模型</h2>
-      <label>默认模型<input id="model" required maxlength="128" spellcheck="false"></label>
-      <label>推理强度<select id="effort" required></select></label>
+    <header class="page-header"><div><h1>你的企微助手</h1><p>按需展开，配置连接、交互与记忆。</p></div><span id="connection-state" class="connection-pill" role="status">正在检查连接</span></header>
+    <details class="group" id="bot-group">
+      <summary><span class="summary-copy"><strong>企微机器人</strong><span class="summary-note" id="bot-summary">正在读取…</span></span><span class="dirty-label">未保存</span></summary>
+      <div class="group-content"><form id="bot-form">
+<label>Bot ID<input id="bot-id" required spellcheck="false" autocomplete="off" maxlength="160"></label>
+      <label>Bot Secret<input id="secret" type="password" autocomplete="new-password" maxlength="200"></label>
+      <label>工作目录<input id="workspace" required spellcheck="false" autocomplete="off" placeholder="本机目录的绝对路径"></label>
+      <button id="bot-save" disabled>保存并连接</button>
+      <output id="bot-status" aria-live="polite"></output>
+</form></div>
+    </details>
+    <details class="group" id="model-group">
+      <summary><span class="summary-copy"><strong>独立模型</strong><span class="summary-note" id="model-summary">正在读取…</span></span><span class="dirty-label">未保存</span></summary>
+      <div class="group-content"><form id="model-form">
+<div class="field-grid"><label>默认模型<input id="model" required maxlength="128" spellcheck="false"></label>
+      <label>推理强度<select id="effort" required></select></label></div>
       <button id="model-save" disabled>保存模型</button>
       <output id="model-status" aria-live="polite"></output>
-    </form>
-    <form id="execution-form">
-      <h2>任务执行</h2>
-      <label>消息处理方式<select id="message-mode" required aria-describedby="message-mode-note"></select></label>
+</form></div>
+    </details>
+    <details class="group" id="execution-group">
+      <summary><span class="summary-copy"><strong>任务执行</strong><span class="summary-note" id="execution-summary">正在读取…</span></span><span class="dirty-label">未保存</span></summary>
+      <div class="group-content"><form id="execution-form">
+<label>消息处理方式<select id="message-mode" required aria-describedby="message-mode-note"></select></label>
       <p id="message-mode-note"></p>
       <p>临时收集材料时，发 /collect 开始、/analyze 提交或 /discard 清空。</p>
       <label class="switch">限制单轮执行时间<input id="task-timeout-enabled" type="checkbox" role="switch"></label>
@@ -45,58 +101,95 @@
       <p>默认不限时。开启后从任务实际开始时计时，排队时间不计入。保存后对接下来开始的任务生效。</p>
       <button id="execution-save" disabled>保存任务执行设置</button>
       <output id="execution-status" aria-live="polite"></output>
-    </form>
-    <form id="collection-form">
-      <h2>材料收集</h2>
-      <p>使用 /collect 连续发送材料，再用 /analyze 一起处理。默认不限制消息条数和附件个数，按总量控制。</p>
-      <label>每批消息上限（条，0 表示不限）<input id="collection-maxMessages" type="number" min="0" step="1" required></label>
+</form></div>
+    </details>
+    <details class="group" id="collection-group">
+      <summary><span class="summary-copy"><strong>材料收集</strong><span class="summary-note" id="collection-summary">正在读取…</span></span><span class="dirty-label">未保存</span></summary>
+      <div class="group-content"><form id="collection-form">
+<p>使用 /collect 连续发送材料，再用 /analyze 一起处理。默认不限制消息条数和附件个数，按总量控制。</p>
+      <div class="field-grid"><label>每批消息上限（条，0 表示不限）<input id="collection-maxMessages" type="number" min="0" step="1" required></label>
       <label>每批附件上限（个，0 表示不限）<input id="collection-maxAttachments" type="number" min="0" step="1" required></label>
-      <label>文本总量（字符）<input id="collection-maxTextChars" type="number" min="1" step="1" required></label>
+      </div><div class="field-grid"><label>文本总量（字符）<input id="collection-maxTextChars" type="number" min="1" step="1" required></label>
       <label>附件总量（MiB）<input id="collection-maxAttachmentMiB" type="number" min="1" step="1" required></label>
+</div>
       <p>接近上限时会提醒。超限的整条消息不会收集，已收材料会保留。保存后立即用于后续收集；不会自动删减已有材料。单个附件最多 20 MiB。</p>
       <button id="collection-save" disabled>保存材料收集设置</button>
       <output id="collection-status" aria-live="polite"></output>
-    </form>
-    <form id="preferences-form">
-      <h2>回复与通知</h2>
-      <label>机器人人设<select id="persona-style" required></select></label>
+</form></div>
+    </details>
+    <details class="group" id="preferences-group">
+      <summary><span class="summary-copy"><strong>回复与通知</strong><span class="summary-note" id="preferences-summary">正在读取…</span></span><span class="dirty-label">未保存</span></summary>
+      <div class="group-content"><form id="preferences-form">
+<label>机器人人设<select id="persona-style" required></select></label>
       <label id="custom-persona" hidden>自定义人设
         <textarea id="persona-instructions" rows="3" placeholder="例如：称呼我为搭档，先说结果，语气轻松，偶尔用表情。"></textarea>
       </label>
       <label class="switch">本机会话结束提醒<input id="local-notices" type="checkbox" role="switch"></label>
       <button id="preferences-save" disabled>保存回复与通知</button>
       <output id="preferences-status" aria-live="polite"></output>
-    </form>
-    <form id="access-form">
-      <h2>企微权限</h2>
-      <label>使用权限<select id="member-access" required></select></label>
+</form></div>
+    </details>
+    <details class="group" id="memory-group">
+      <summary><span class="summary-copy"><strong>助手记忆</strong><span class="summary-note" id="memory-summary">正在读取…</span></span><span class="dirty-label">未保存</span></summary>
+      <div class="group-content"><p>私聊按成员隔离，各群使用独立的共享记忆。私聊记忆不会带入群，群共享记忆由配对账号管理。</p>
+        <form id="memory-config-form" class="subsection">
+          <label class="switch">在企微任务中使用记忆<input id="memory-enabled" type="checkbox" role="switch"></label>
+          <label class="switch">自动整理长期记忆<input id="memory-auto" type="checkbox" role="switch"></label>
+          <p class="hint">默认关闭自动整理。开启后会额外调用企微专用模型，在空闲时整理原话；新任务优先，群聊和语音内容先生成待确认建议。</p>
+          <details class="subsection"><summary>容量与存储</summary><div class="field-grid"><label>每个聊天的容量（条）<input id="memory-capacity" type="number" min="1" max="1000" step="1" required></label><label>固定记忆目录<input id="memory-directory" required spellcheck="false"></label></div><p class="hint">默认保存在本机私有目录。切换目录会复制现有记忆，冲突时不覆盖原件。</p></details>
+          <button id="memory-config-save" disabled>保存记忆设置</button><output id="memory-config-status" aria-live="polite"></output>
+        </form>
+        <div class="subsection">
+          <div class="memory-toolbar"><label>管理范围<select id="memory-context"></select></label><p class="hint" id="memory-context-note"></p><div class="actions"><button id="memory-refresh" class="secondary" type="button">刷新记忆</button><span class="hint" id="memory-usage"></span></div><input id="memory-filter" type="search" placeholder="搜索记忆正文或标签" aria-label="搜索记忆"></div>
+          <output id="memory-status" aria-live="polite"></output><fieldset id="memory-fields" disabled><div id="memory-list" class="memory-list"></div>
+          <form id="memory-entry-form"><h3 class="editor-title" id="memory-editor-title">添加一条记忆</h3><input id="memory-id" type="hidden"><input id="memory-revision" type="hidden">
+            <label>记住什么<textarea id="memory-text" maxlength="400" rows="3" required placeholder="例如：解释代码时先给一个例子，再说明原理。"></textarea><span class="hint" id="memory-character-count">0 / 200 字符</span></label>
+            <div class="field-grid"><label>使用范围<select id="memory-scope"><option value="global">当前聊天通用</option><option value="workspace">仅当前工作区</option></select></label><label>内容类别<select id="memory-category"><option value="fact">背景事实</option><option value="preference">沟通偏好</option></select></label></div>
+            <div class="field-grid"><label>调用方式<select id="memory-mode"><option value="relevant">按需使用</option><option value="always">每轮常驻</option></select></label><label>标签<input id="memory-tags" placeholder="用逗号分隔，例如：表达,代码"></label></div>
+            <p class="hint">每条最多 200 字符、8 个标签，常驻最多 4 条。每轮精选最多 8 条、1200 字符；记忆不改变任务授权。</p>
+            <div class="actions"><button id="memory-entry-save">保存记忆</button><button id="memory-entry-cancel" class="secondary" type="button" hidden>取消编辑</button></div>
+          </form>
+          <details class="subsection"><summary>待确认建议与自动变更</summary><p class="hint" id="memory-learning"></p><div id="memory-suggestions" class="memory-list"></div><div id="memory-changes" class="memory-list"></div></details>
+          <details class="subsection"><summary>本聊天最近一轮使用的记忆</summary><div id="memory-used" class="memory-list"></div></details>
+          <details class="subsection"><summary>备份与恢复</summary><p class="hint">导出当前聊天的记忆。JSON 可恢复，Markdown 便于阅读。导入按编号合并；聊天范围不符或内容冲突时不会写入。</p>
+            <div class="actions"><button id="memory-json" class="secondary" type="button">导出 JSON</button><button id="memory-md" class="secondary" type="button">导出 Markdown</button><button id="memory-download" class="secondary" type="button" hidden>下载备份</button></div>
+            <label>备份内容<textarea id="memory-export" rows="4" readonly placeholder="点击导出后显示"></textarea></label>
+            <label>选择 JSON 备份<input id="memory-file" type="file" accept="application/json,.json"></label><label>或粘贴 JSON 备份<textarea id="memory-restore" rows="4" placeholder="粘贴导出的 JSON 备份"></textarea></label>
+            <button id="memory-restore-button" type="button">合并导入当前聊天</button>
+          </details>
+        </fieldset></div></div>
+    </details>
+    <details class="group" id="access-group">
+      <summary><span class="summary-copy"><strong>使用权限</strong><span class="summary-note" id="access-summary">正在读取…</span></span><span class="dirty-label">未保存</span></summary>
+      <div class="group-content"><form id="access-form">
+<label>使用权限<select id="member-access" required></select></label>
       <p>群聊须先由配对账号启用。回复会发回原会话。</p>
       <button id="access-save" disabled>保存权限</button>
       <output id="access-status" aria-live="polite"></output>
-    </form>
-    <section>
-      <h2>企微办公能力</h2>
-      <p>已集成待办、日程、会议、文档、表格、邮件、微盘和通讯录等工具。保存下方机器人 ID 和密钥后，办公能力自动连接。</p>
+</form></div>
+    </details>
+    <details class="group" id="office-group">
+      <summary><span class="summary-copy"><strong>企微办公能力</strong><span class="summary-note" id="office-summary">正在读取…</span></span><span class="dirty-label">未保存</span></summary>
+      <div class="group-content"><p>已集成待办、日程、会议、文档、表格、邮件、微盘和通讯录等工具。保存“企微机器人”中的 ID 和密钥后，办公能力自动连接。</p>
       <button id="cli-refresh" type="button">检查授权</button>
       <output id="cli-status" aria-live="polite"></output>
-      <p>后台每天自动换取令牌并检查连接。业务权限有效期由企微控制，各项权限以授权页面和实际调用结果为准。</p>
-    </section>
-    <form id="bot-form">
-      <h2>企微机器人</h2>
-      <label>Bot ID<input id="bot-id" required spellcheck="false" autocomplete="off" maxlength="160"></label>
-      <label>Bot Secret<input id="secret" type="password" autocomplete="new-password" maxlength="200"></label>
-      <label>工作目录<input id="workspace" required spellcheck="false" autocomplete="off" placeholder="本机目录的绝对路径"></label>
-      <button id="bot-save" disabled>保存并连接</button>
-      <output id="bot-status" aria-live="polite"></output>
-    </form>
+      <p>后台每天自动换取令牌并检查连接。业务权限有效期由企微控制，各项权限以授权页面和实际调用结果为准。</p></div>
+    </details>
   </main>
-  <script>
+<script id="app-layout"></script>
+<script>
     'use strict';
 
     const element = id => document.getElementById(id);
     const pending = new Map();
     let sequence = 0;
     let credentialKey;
+    let savedValues;
+    let botReady = false;
+    let memoryData;
+    let memoryFormContext;
+    let memoryLoadSequence = 0;
+    let exportFormat = 'json';
     const emit = message => window.parent.postMessage({ jsonrpc: '2.0', ...message }, '*');
 
     window.addEventListener('message', ({ source, data }) => {
@@ -125,11 +218,50 @@
     async function tool(name, args = {}) {
       const result = await request('tools/call', { name, arguments: args });
       if (result?.isError) throw new Error(result.content?.[0]?.text || '无法保存配置。');
+      if (name === 'wecom.settings.update' && result.structuredContent?.values) {
+        savedValues = result.structuredContent.values;
+        const forms = { model: 'model', reasoningEffort: 'model', messageMode: 'execution', taskTimeoutMinutes: 'execution',
+          collectionLimits: 'collection', persona: 'preferences', localNotices: 'preferences', memberAccess: 'access', memory: 'memory-config' };
+        for (const key of Object.keys(args.set)) markSaved(forms[key] + '-form');
+        if (args.set.memory) element('memory-directory').value = savedValues.memory.directory;
+        refreshSummaries();
+      }
       return result.structuredContent;
+    }
+
+    function markSaved(id) {
+      const form = element(id);
+      if (!form) return;
+      delete form.dataset.dirty;
+      const group = form.closest('.group');
+      group.classList.toggle('dirty', Boolean(group.querySelector('form[data-dirty]')));
+    }
+
+    document.querySelectorAll('form').forEach(form => form.addEventListener('input', () => {
+      form.dataset.dirty = 'true'; form.closest('.group').classList.add('dirty');
+      if (form.id === 'memory-entry-form') element('memory-entry-cancel').hidden = false;
+    }));
+    document.querySelectorAll('form').forEach(form => form.addEventListener('invalid', event => {
+      let details = event.target.closest('details');
+      while (details) { details.open = true; details = details.parentElement.closest('details'); }
+    }, true));
+
+    function refreshSummaries() {
+      if (!savedValues) return;
+      const value = savedValues;
+      element('model-summary').textContent = `${value.model} · ${value.reasoningEffort}`;
+      element('execution-summary').textContent = `${value.messageMode === 'steer' ? '运行中补充' : '逐条处理'} · ${value.taskTimeoutMinutes ? value.taskTimeoutMinutes + ' 分钟' : '不限时'}`;
+      const limits = value.collectionLimits;
+      element('collection-summary').textContent = `${limits.maxMessages ? '每批 ' + limits.maxMessages + ' 条' : '条数不限'} · ${limits.maxTextChars} 字符 · ${limits.maxAttachmentMiB} MiB`;
+      const styles = { default: '默认风格', professional: '专业助手', friendly: '轻松搭档', custom: '自定义人设' };
+      element('preferences-summary').textContent = `${styles[value.persona.style]} · 本机提醒${value.localNotices ? '开启' : '关闭'}`;
+      element('access-summary').textContent = value.memberAccess;
+      element('memory-summary').textContent = `${value.memory.enabled ? '已开启' : '已关闭'} · 自动整理${value.memory.autoMemory ? '开启' : '关闭'} · 每个聊天 ${value.memory.capacity} 条`;
     }
 
     async function loadSettings() {
       const info = await tool('wecom.settings.read');
+      savedValues = info.values;
       for (const effort of info.schema.properties.reasoningEffort.enum) {
         element('effort').append(new Option(effort, effort));
       }
@@ -150,6 +282,13 @@
         element('collection-' + key).value = info.values.collectionLimits[key];
       }
       element('collection-save').disabled = false;
+      const memory = info.values.memory;
+      element('memory-enabled').checked = memory.enabled;
+      element('memory-auto').checked = memory.autoMemory;
+      element('memory-capacity').value = memory.capacity;
+      element('memory-directory').value = memory.directory;
+      element('memory-config-save').disabled = !botReady;
+      refreshSummaries();
       const persona = info.schema.properties.persona.properties;
       for (const option of persona.style.oneOf) {
         element('persona-style').append(new Option(option.title, option.const));
@@ -203,6 +342,14 @@
       element('secret').required = !credentialKey.configured;
       element('secret').placeholder = credentialKey.configured ? '留空可保留现有 Secret' : '输入机器人 Secret';
       element('bot-save').disabled = false;
+      const status = credentialKey.status;
+      botReady = Boolean(status?.paired);
+      const connection = element('connection-state');
+      connection.textContent = status?.connected ? (botReady ? '在线 · 已配对' : '在线 · 待配对') : '等待连接';
+      connection.dataset.online = String(Boolean(status?.connected));
+      const workspace = credentialKey.workspace.split(/[\\/]/).filter(Boolean).at(-1);
+      element('bot-summary').textContent = `${status?.connected ? '长连接在线' : credentialKey.configured ? '已配置，等待连接' : '尚未配置'}${workspace ? ' · ' + workspace : ''}`;
+      element('memory-config-save').disabled = !botReady || !savedValues;
     }
 
     let cliPoll;
@@ -210,10 +357,10 @@
       const state = await tool('wecom.cli.status');
       const health = {
         available: '最近检查的身份接口可用，业务能力权限以实际调用为准。',
-        credentials_rejected: '机器人凭据未通过验证，请检查下方 ID 和密钥。',
+        credentials_rejected: '机器人凭据未通过验证，请检查“企微机器人”中的 ID 和密钥。',
         permission_required: '接口权限需要确认，请检查企微授权页面。',
         check_failed: '最近一次自动连接未完成，可稍后检查。',
-        unconfigured: '请先保存下方机器人 ID 和密钥。',
+        unconfigured: '请先在“企微机器人”中保存 ID 和密钥。',
         renewing: '正在自动连接办公能力…',
       };
       const checked = state.health ? ' ' + health[state.health.state] + ' 检查时间 ' +
@@ -221,7 +368,9 @@
       element('cli-status').textContent = state.renewing ? '正在自动连接办公能力…'
         : !state.installed ? '内置工具未就绪，请重新运行插件安装程序。'
         : state.authorized ? (state.health?.state === 'available' ? '已自动连接。' : '已保存办公令牌。') + checked
-        : checked || '保存下方机器人 ID 和密钥后自动连接。';
+        : checked || '在“企微机器人”中保存 ID 和密钥后自动连接。';
+      element('office-summary').textContent = state.renewing ? '正在连接…' : state.health?.state === 'available'
+        ? '办公接口可用 · 每日自动检查' : state.authorized ? '已配置 · 可展开检查权限' : '等待配置机器人';
       clearTimeout(cliPoll);
       if (state.renewing) cliPoll = setTimeout(() => {
         loadCli().catch(error => { element('cli-status').textContent = error.message; });
@@ -338,16 +487,237 @@
         });
         await loadCli();
         status.textContent = result.paired ? '已连接，原私聊绑定有效。' : `已连接。在企微私聊发送 ${result.pair} 完成配对。`;
+        markSaved('bot-form');
       } catch (error) { status.textContent = error.message; }
       finally { await loadBot({ setFields: false }).catch(() => { button.disabled = true; }); }
     });
+
+    function resetMemoryForm() {
+      element('memory-entry-form').reset();
+      element('memory-id').value = '';
+      element('memory-revision').value = '';
+      element('memory-editor-title').textContent = '添加一条记忆';
+      element('memory-entry-cancel').hidden = true;
+      memoryFormContext = memoryData ? { key: memoryData.contextKey, scope: memoryData.scope } : null;
+      markSaved('memory-entry-form'); updateMemoryCount();
+    }
+
+    function updateMemoryCount() {
+      const count = [...element('memory-text').value].length;
+      element('memory-character-count').textContent = `${count} / 200 字符${count > 200 ? '，请缩短' : ''}`;
+    }
+
+    function memoryEntry(entry) {
+      const box = document.createElement('article'); box.className = 'memory-entry';
+      const meta = document.createElement('div'); meta.className = 'meta';
+      meta.textContent = `${entry.id} · ${entry.mode === 'always' ? '常驻' : '按需'} · ${entry.scope === 'global' ? '本聊天通用' : '当前工作区'} · ${entry.origin === 'auto' ? '自动整理' : '手动保存'}`;
+      const text = document.createElement('p'); text.textContent = entry.text;
+      box.append(meta, text);
+      return box;
+    }
+
+    function emptyMemory(container, text) {
+      const box = document.createElement('div'); box.className = 'empty-state'; box.textContent = text; container.append(box);
+    }
+
+    function actionButton(text, action, danger = false) {
+      const button = document.createElement('button'); button.type = 'button'; button.textContent = text;
+      button.className = 'secondary' + (danger ? ' danger' : '');
+      button.onclick = async () => {
+        button.disabled = true; element('memory-context').disabled = true;
+        try { await action(button); }
+        catch (error) { element('memory-status').textContent = error.message; }
+        finally { button.disabled = false; element('memory-context').disabled = false; }
+      };
+      return button;
+    }
+
+    async function changeMemory(operation, context = { key: memoryData.contextKey, scope: memoryData.scope }) {
+      const result = await tool('wecom.memory.change', { ...operation, requestId: crypto.randomUUID(),
+        contextKey: context.key, expectedWorkspace: context.scope });
+      element('memory-status').textContent = result.message;
+      delete element('memory-status').dataset.loadError;
+      return result;
+    }
+
+    function renderMemories() {
+      const container = element('memory-list'); container.replaceChildren();
+      const query = element('memory-filter').value.toLocaleLowerCase();
+      const entries = memoryData.entries.filter(entry => `${entry.text} ${entry.tags.join(' ')}`.toLocaleLowerCase().includes(query));
+      if (!entries.length) emptyMemory(container, query ? '没有匹配的记忆。' : '还没有记忆。可在这里添加，或在企微发送“记住：正文”。');
+      for (const entry of entries) {
+        const box = memoryEntry(entry); const actions = document.createElement('div'); actions.className = 'actions';
+        actions.append(actionButton('编辑', () => {
+          if (element('memory-entry-form').dataset.dirty) throw new Error('请先保存或取消当前编辑，再选择其他记忆。');
+          element('memory-id').value = entry.id; element('memory-revision').value = entry.revision;
+          element('memory-text').value = entry.text; element('memory-tags').value = entry.tags.join(',');
+          element('memory-mode').value = entry.mode; element('memory-category').value = entry.category;
+          element('memory-scope').value = entry.scope === 'global' ? 'global' : 'workspace';
+          element('memory-editor-title').textContent = '编辑 ' + entry.id;
+          element('memory-entry-cancel').hidden = false;
+          memoryFormContext = { key: memoryData.contextKey, scope: memoryData.scope };
+          updateMemoryCount(); element('memory-text').focus();
+        }));
+        const remove = actionButton('删除', async button => {
+          if (button.dataset.confirm !== 'true') { button.dataset.confirm = 'true'; button.textContent = '确认删除'; return; }
+          await changeMemory({ action: 'delete', id: entry.id, expectedRevision: entry.revision });
+          if (element('memory-id').value === entry.id) resetMemoryForm();
+          await refreshMemories(memoryData.contextKey);
+        }, true);
+        actions.append(remove); box.append(actions); container.append(box);
+      }
+    }
+
+    function renderMemoryHistory() {
+      for (const [id, records, actions] of [['memory-suggestions', memoryData.suggestions, ['accept', 'dismiss']],
+        ['memory-changes', memoryData.changes, ['undo']]]) {
+        const container = element(id); container.replaceChildren();
+        if (!records.length) { emptyMemory(container, id === 'memory-suggestions' ? '暂无待确认建议。' : '暂无可撤销的自动变更。'); continue; }
+        for (const record of records) {
+          const box = document.createElement('article'); box.className = 'memory-entry';
+          const text = document.createElement('p'); text.textContent = record.operation?.text ?? `自动变更 ${record.entryId}`;
+          box.append(text);
+          if (record.evidence?.[0]?.quote) {
+            const source = document.createElement('p'); source.className = 'hint'; source.textContent = '原话：' + record.evidence[0].quote; box.append(source);
+          }
+          const row = document.createElement('div'); row.className = 'actions';
+          for (const action of actions) row.append(actionButton({ accept: '确认保存', dismiss: '忽略', undo: '撤销' }[action], async () => {
+            await changeMemory({ action, id: record.id }); await refreshMemories(memoryData.contextKey);
+          }));
+          box.append(row); container.append(box);
+        }
+      }
+      const used = element('memory-used'); used.replaceChildren();
+      if (!memoryData.lastUsed?.entries.length) emptyMemory(used, '最近一轮没有精选记忆，或尚无使用记录。');
+      else {
+        const note = document.createElement('p'); note.className = 'hint'; note.textContent = (memoryData.lastUsed.preview ? '任务：' + memoryData.lastUsed.preview + '。' : '') + '这是该轮开始时的快照。编辑或删除对后续任务生效。'; used.append(note);
+        for (const entry of memoryData.lastUsed.entries) used.append(memoryEntry(entry));
+      }
+      const learning = memoryData.learning;
+      const labels = { completed: '整理完成', running: '正在后台整理', pending: '等待空闲时整理', prepared: '等待保存',
+        cancelled: '已取消本次整理，前台任务优先', failed: '本次整理未完成', stale: '资料已更新，旧结果未保存', unknown: '上次结果未确认，未自动重试' };
+      element('memory-learning').textContent = learning.active ? '正在后台整理，新任务可立即开始。'
+        : learning.latest ? (learning.latest.error || labels[learning.latest.status] || '') : '暂无自动整理记录。';
+    }
+
+    async function refreshMemories(key) {
+      const sequence = ++memoryLoadSequence;
+      element('memory-fields').disabled = true;
+      element('memory-entry-save').disabled = true;
+      element('memory-usage').textContent = '正在读取…';
+      try {
+        const data = await tool('wecom.memory.list', key ? { contextKey: key } : {});
+        if (sequence !== memoryLoadSequence) return;
+        const changed = memoryData?.contextKey !== data.contextKey;
+        memoryData = data;
+        if (changed) {
+          element('memory-status').textContent = '';
+          element('memory-export').value = ''; element('memory-restore').value = '';
+          element('memory-file').value = ''; element('memory-download').hidden = true;
+          element('memory-filter').value = '';
+        }
+        if (element('memory-status').dataset.loadError) {
+          element('memory-status').textContent = ''; delete element('memory-status').dataset.loadError;
+        }
+        element('memory-context').replaceChildren(...data.contexts.map(context => new Option(context.label, context.key)));
+        element('memory-context').value = data.contextKey;
+        element('memory-context-note').textContent = data.group ? '本群共享；配对账号负责管理。其他成员的私聊记忆不会在这里出现。' : '仅用于本人的机器人私聊，不会带入任何群。';
+        element('memory-usage').textContent = `${data.used} / ${data.capacity} 条 · 常驻 ${data.always} / 4 条`;
+        if (changed || !element('memory-entry-form').dataset.dirty) {
+          memoryFormContext = { key: data.contextKey, scope: data.scope };
+          if (changed) resetMemoryForm();
+        }
+        renderMemories(); renderMemoryHistory();
+      } catch (error) {
+        if (sequence === memoryLoadSequence) {
+          element('memory-status').textContent = error.message; element('memory-status').dataset.loadError = 'true';
+          element('memory-usage').textContent = '读取未完成，可点击刷新重试';
+          if (memoryData) element('memory-context').value = memoryData.contextKey;
+        }
+      } finally {
+        if (sequence === memoryLoadSequence) {
+          element('memory-entry-save').disabled = !memoryData;
+          element('memory-fields').disabled = !memoryData;
+        }
+      }
+    }
+
+    element('memory-group').addEventListener('toggle', () => {
+      if (element('memory-group').open && !memoryData) void refreshMemories();
+    });
+    element('memory-refresh').onclick = () => refreshMemories(memoryData?.contextKey);
+    element('memory-context').onchange = () => {
+      if (element('memory-entry-form').dataset.dirty) {
+        element('memory-context').value = memoryData.contextKey;
+        element('memory-status').textContent = '请先保存或取消当前编辑，再切换记忆范围。'; return;
+      }
+      void refreshMemories(element('memory-context').value);
+    };
+    element('memory-filter').oninput = () => { if (memoryData) renderMemories(); };
+    element('memory-text').oninput = () => { updateMemoryCount(); element('memory-entry-cancel').hidden = false; };
+    element('memory-entry-cancel').onclick = resetMemoryForm;
+    element('memory-entry-save').disabled = true;
+    element('memory-entry-form').onsubmit = async event => {
+      event.preventDefault();
+      if (!memoryData) return;
+      if ([...element('memory-text').value.trim()].length > 200) { element('memory-status').textContent = '每条记忆最多 200 字符。'; return; }
+      element('memory-entry-save').disabled = true; element('memory-context').disabled = true;
+      try {
+        await changeMemory({ action: element('memory-id').value ? 'update' : 'add',
+          ...(element('memory-id').value ? { id: element('memory-id').value, expectedRevision: Number(element('memory-revision').value) } : {}),
+          text: element('memory-text').value.trim(), scope: element('memory-scope').value,
+          category: element('memory-category').value, mode: element('memory-mode').value,
+          tags: element('memory-tags').value.split(/[,，]/).map(tag => tag.trim()).filter(Boolean) }, memoryFormContext);
+        resetMemoryForm(); await refreshMemories(memoryData.contextKey);
+      } catch (error) { element('memory-status').textContent = error.message; }
+      finally { element('memory-entry-save').disabled = false; element('memory-context').disabled = false; }
+    };
+    element('memory-config-form').onsubmit = async event => {
+      event.preventDefault(); const button = element('memory-config-save'); button.disabled = true;
+      element('memory-config-status').textContent = '正在保存…';
+      try {
+        await tool('wecom.settings.update', { set: { memory: { enabled: element('memory-enabled').checked,
+          autoMemory: element('memory-auto').checked, capacity: element('memory-capacity').valueAsNumber,
+          directory: element('memory-directory').value.trim() } } });
+        element('memory-config-status').textContent = '记忆设置已保存，对接下来开始的任务生效。';
+        if (memoryData) await refreshMemories(memoryData.contextKey);
+      } catch (error) { element('memory-config-status').textContent = error.message; }
+      finally { button.disabled = false; }
+    };
+    for (const format of ['json', 'md']) element('memory-' + format).onclick = async () => {
+      if (!memoryData) return;
+      try {
+        const result = await tool('wecom.memory.export', { contextKey: memoryData.contextKey, format });
+        exportFormat = format; element('memory-export').value = result.text; element('memory-download').hidden = false;
+      } catch (error) { element('memory-status').textContent = error.message; }
+    };
+    element('memory-download').onclick = () => {
+      const url = URL.createObjectURL(new Blob([element('memory-export').value], { type: exportFormat === 'json' ? 'application/json' : 'text/markdown' }));
+      const link = document.createElement('a'); link.href = url; link.download = 'wecom-memory.' + exportFormat; link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+    element('memory-file').onchange = async () => {
+      const file = element('memory-file').files[0];
+      if (file?.size > 4 * 1024 * 1024) { element('memory-status').textContent = 'JSON 备份最多 4 MiB。'; return; }
+      if (file) element('memory-restore').value = await file.text();
+    };
+    element('memory-restore-button').onclick = async () => {
+      if (!memoryData || !element('memory-restore').value.trim()) { element('memory-status').textContent = '请先选择或粘贴 JSON 备份。'; return; }
+      element('memory-restore-button').disabled = true;
+      try {
+        await changeMemory({ action: 'restore', document: element('memory-restore').value });
+        element('memory-restore').value = ''; await refreshMemories(memoryData.contextKey);
+      } catch (error) { element('memory-status').textContent = error.message; }
+      finally { element('memory-restore-button').disabled = false; }
+    };
 
     if (window.parent !== window) {
       request('ui/initialize', { appInfo: { name: 'wecom-codex-settings', version: '0.2.0' }, appCapabilities: {}, protocolVersion: '2026-01-26' })
         .then(() => {
           emit({ method: 'ui/notifications/initialized' });
-          const notifySize = () => emit({ method: 'ui/notifications/size-changed', params: { height: document.body.scrollHeight } });
-          new ResizeObserver(notifySize).observe(document.body);
+          const stopSizeUpdates = observeAppContentSize(document.querySelector('main'), height =>
+            emit({ method: 'ui/notifications/size-changed', params: { height } }));
+          window.addEventListener('pagehide', stopSizeUpdates, { once: true });
           return Promise.all([
             loadSettings().catch(error => {
               element('model-status').textContent = error.message;

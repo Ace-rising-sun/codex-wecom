@@ -47,6 +47,11 @@ test('the settings server supports modern discovery and legacy initialization', 
     { kind: 'tool', tool: launcher.name }, { kind: 'tool', tool: history.name },
   ]);
   const resource = replies.find(reply => reply.id === 4).result.contents[0];
+  const groups = [...resource.text.matchAll(/<details class="group"[^>]*>/gu)];
+  assert.equal(groups.length, 8);
+  assert.ok(groups.every(match => !/\bopen(?:\s|=|>)/u.test(match[0])));
+  assert.ok(tools.some(tool => tool.name === 'wecom.memory.list' && tool.annotations.readOnlyHint));
+  assert.ok(tools.find(tool => tool.name === 'wecom.memory.change').inputSchema.required.includes('expectedWorkspace'));
   assert.equal(resource.uri, launcher._meta.ui.resourceUri);
   assert.equal(resource.uri, launcher._meta['openai/outputTemplate']);
   for (const form of ['model-form', 'execution-form', 'collection-form', 'preferences-form', 'access-form', 'bot-form']) {
@@ -89,6 +94,9 @@ test('desktop settings save access, models, reply style and local notices', asyn
   assert.equal(initial.values.localNotices, true);
   assert.equal(initial.values.taskTimeoutMinutes, 0);
   assert.equal(initial.values.messageMode, 'immediate');
+  assert.equal(initial.values.memory.enabled, true);
+  assert.equal(initial.values.memory.autoMemory, false);
+  assert.equal(initial.values.memory.capacity, 100);
   assert.deepEqual(initial.schema.properties.messageMode.oneOf.map(choice => choice.const), ['immediate', 'steer']);
   assert.deepEqual(initial.schema.properties.persona.properties.style.oneOf.map(choice => choice.const),
     ['default', 'professional', 'friendly', 'custom']);
