@@ -36,6 +36,7 @@ export async function businessContext() {
     return `${path} — ${description}`;
   }));
   return [
+    '当前企微聊天的文字、图片与文件回复由插件的 WebSocket 长连接自动交付；最终回复链接本轮成果即可，不使用 CLI 消息或媒体接口。CLI 身份或权限错误不能用于判断长连接媒体能否发送。',
     '企微业务操作可使用以下随插件安装的官方 Skills。按用户任务读取对应 SKILL.md 及其引用，先读 wecomcli-shared。',
     `CLI 的固定入口为 node ${JSON.stringify(fileURLToPath(new URL('cli.mjs', import.meta.url)))}，也可使用 PATH 中的 wecom-cli。`,
     '业务使用本机 CLI 授权账号，群发言人的身份不会切换授权账号。向用户说明操作对象，遵守当前任务授权。',

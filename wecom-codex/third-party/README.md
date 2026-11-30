@@ -6,4 +6,4 @@ https://github.com/WecomTeam/wecom-cli/tree/078e7e10c2c815734892d60b915f155d39e6
 版权所有 © 2026 WeCom，MIT 许可证全文见 `wecom-cli-LICENSE`。
 
 本插件调整了 shared 技能中的安装与自动接入指引，并去除了依赖全局 wecom-cli 可执行文件的技能元数据，以使用内置入口。
-其他业务步骤和参考文件沿用上游。本插件的凭据与个人配置不包含在这些第三方源码中。
+shared、message 和 media 技能补充了当前聊天使用长连接交付的路由边界，其他业务步骤和参考文件沿用上游。本插件的凭据与个人配置不包含在这些第三方源码中。

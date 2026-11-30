@@ -34,12 +34,20 @@ const sdk = `
     async downloadFile(url) {
       return { buffer: Buffer.from(url), filename: 'fixture.png' };
     }
+    async uploadMedia(data, options) {
+      record({ type: 'upload', options, data: data.toString('base64') });
+      return { media_id: options.filename };
+    }
+    async sendMediaMessage(to, kind, media) {
+      record({ type: 'media', to, kind, media });
+    }
   }
 `;
 
 const appServer = `  const { createInterface } = require('node:readline');
   const { randomUUID } = require('node:crypto');
   const { existsSync, writeFileSync } = require('node:fs');
+  const { join } = require('node:path');
   const send = value => console.log(JSON.stringify(value));
   const turns = new Map();
   const approvals = new Map();
@@ -88,6 +96,17 @@ const appServer = `  const { createInterface } = require('node:readline');
       turns.delete(turnId);
       approvals.delete('approve-' + turnId);
       if (status === 'completed') {
+        if (/deliver|整批独立执行/.test(name)) {
+          const context = params.additionalContext['wecom-codex-delivery'].value;
+          const root = JSON.parse(context.match(/本轮产物目录 (".*?")，/)[1]);
+          const artifact = name.split('\\n')[0];
+          const image = join(root, artifact + '.png');
+          const file = join(root, artifact + '.txt');
+          const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3ioAAAAASUVORK5CYII=', 'base64');
+          writeFileSync(image, png);
+          writeFileSync(file, name);
+          output += '\\n![图](<' + image + '>)\\n[报告](<' + file + '>)';
+        }
         send({ method: 'item/completed', params: { threadId, turnId, item: { type: 'agentMessage', text: output } } });
       }
       send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status } } });
@@ -237,6 +256,20 @@ test('enabled groups keep their own Codex threads and receive only their own res
     assert.match(await command('after', '@机器人 不再执行', 'group-a'), /尚未启用/);
     assert.equal(await result('private-next', '继续私聊', '继续私聊'), 'existing-private');
 
+    // CLI is unavailable in this fixture. Final-turn media still uses the long connection.
+    send('media-private', 'deliver-private');
+    send('media-group', '@机器人 deliver-group', 'group-b');
+    for (const [name, recipient] of [['deliver-private', 'paired'], ['deliver-group', 'group-b']]) {
+      const text = await waitFor(event => event.type === 'message' && event.to === recipient && event.text.includes(name + '.txt'));
+      assert.ok(!text.text.includes(home));
+      for (const [extension, kind] of [['png', 'image'], ['txt', 'file']]) {
+        await waitFor(event => event.type === 'media' && event.to === recipient && event.kind === kind && event.media === name + '.' + extension);
+      }
+    }
+    const deliveryContext = JSON.parse(await readFile(join(home, 'last-turn-context.json'), 'utf8'))['wecom-codex-delivery'];
+    assert.match(deliveryContext.value, /不调用 wecom-cli/u);
+    assert.match(deliveryContext.value, /已有|本轮|Markdown/u);
+
     await setAccess(memberAccessModes.group);
     const guestHelp = await command('guest-group-help', '@机器人 /help', 'group-b', 'other');
     assert.match(guestHelp, /\/stop　停止自己发起的当前任务/u);
@@ -378,8 +411,19 @@ test('enabled groups keep their own Codex threads and receive only their own res
       assert.ok(events.indexOf(event) > previousEvent);
       previousEvent = events.indexOf(event);
     }
+    await waitFor(event => event.type === 'media' && event.to === 'group-b' && event.media === '整批独立执行.txt');
     assert.ok(events.every(event => event.type !== 'message' || !/补充被拒绝|补充送达不明/u.test(event.text)));
     await setAccess(memberAccessModes.owner);
+
+    // Steering completion delivers the same turn's results; stopping does not publish unfinished outputs.
+    assert.match(await command('deliver-steer-start', 'hold-deliver-steer'), /正在处理/u);
+    assert.match(await command('deliver-steer-note', '补充报告内容'), /已补充到/u);
+    await release('hold-deliver-steer');
+    await waitFor(event => event.type === 'media' && event.to === 'paired' && event.media === 'hold-deliver-steer.txt');
+    assert.match(await command('deliver-stop-start', 'hold-deliver-stop'), /正在处理/u);
+    assert.match(await command('deliver-stop', '/stop'), /已请求停止/u);
+    await waitFor(event => event.type === 'message' && event.to === 'paired' && event.text === '任务已停止。');
+    assert.ok(!events.some(event => event.type === 'media' && event.media.startsWith('hold-deliver-stop')));
 
     const persona = { style: 'custom', instructions: '称呼我为搭档' };
     await setPreferences(persona, false);

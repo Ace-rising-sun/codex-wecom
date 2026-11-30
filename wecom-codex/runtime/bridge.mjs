@@ -1,12 +1,13 @@
 import { createServer } from 'node:http';
-import { randomInt, timingSafeEqual } from 'node:crypto';
-import { chmod, mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
-import { basename, isAbsolute, join, relative, sep } from 'node:path';
+import { randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
+import { chmod, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { WSClient, generateReqId } from '@wecom/aibot-node-sdk';
 import { Codex } from './codex.mjs';
 import { businessContext, checkCliAuthorization } from './cli.mjs';
 import { configFile, directory, isWindows, prepareDirectory, readJson, saveJson, socket, stateFile } from './local.mjs';
 import { memberAccessModes, personaStyles, readMemberAccess, readModelSettings, readPreferences } from './model-settings.mjs';
+import { attachmentLinks, deliveryContext, MediaDelivery } from './media.mjs';
 
 const config = await readJson(configFile);
 const officeContext = await businessContext();
@@ -295,7 +296,26 @@ function messageInput(frame, cleanText) {
   return { items, media };
 }
 
-async function codexInput(inputs) {
+async function prepareDelivery(job) {
+  if (!job.deliveryReady) job.deliveryReady = (async () => {
+    const root = join(directory, 'tasks', randomUUID());
+    job.outputDirectory = join(root, 'files');
+    job.inputFiles = new Set();
+    await mkdir(job.outputDirectory, { mode: 0o700, recursive: true });
+    job.outputDirectory = await realpath(job.outputDirectory);
+    job.delivery = new MediaDelivery({
+      workspace: config.workspace, privateDirectory: directory, outputDirectory: job.outputDirectory,
+      inputs: job.inputFiles, journal: join(root, 'delivery.json'), client,
+      recipient: job.group?.chatId ?? job.sender,
+      maySend: async () => connected && !job.cancelDelivery && !job.run?.stopReason
+        && await mayContinue(job.conversation, job.sender),
+      log: message => console.error(message),
+    });
+  })();
+  await job.deliveryReady;
+}
+
+async function codexInput(inputs, job) {
   if (inputs.reduce((count, input) => count + input.media.length, 0) > maxAttachments) {
     throw new Error('一次最多接收四个附件');
   }
@@ -310,6 +330,7 @@ async function codexInput(inputs) {
       const name = basename(filename || 'attachment').replace(/[^\p{L}\p{N}._-]/gu, '_').slice(0, 75);
       const path = join(root, `${generateReqId('attachment')}-${name}`);
       await writeFile(path, buffer, { mode: 0o600, flag: 'wx' });
+      job.inputFiles.add(await realpath(path));
       if (image || /\.(png|jpe?g|gif|webp)$/i.test(name)) {
         items.push({ type: 'localImage', path });
       } else {
@@ -345,6 +366,7 @@ async function runTask(job, items) {
   const instruction = persona.style === 'custom' ? persona.instructions : personaStyles[persona.style].instruction;
   const additionalContext = {
     'wecom-codex-business': { kind: 'application', value: officeContext },
+    'wecom-codex-delivery': { kind: 'application', value: deliveryContext(job.outputDirectory) },
     'wecom-codex-persona': {
       kind: 'application',
       value: `本轮企微回复的人设如下，以它为准。只用于称呼、语气和表达方式。任务、权限和准确性要求照常。\n${instruction}`,
@@ -385,7 +407,10 @@ async function runTask(job, items) {
       if (app === codex) loadedThreads.add(threadId);
       await save();
     }
-    if (status === 'completed') return run.answer || '本轮已完成。';
+    if (status === 'completed') {
+      job.completed = !run.stopReason;
+      return run.answer || '本轮已完成。';
+    }
     if (status === 'interrupted') return run.stopReason === 'timeout'
       ? `本轮达到设置的 ${run.timeoutMinutes} 分钟执行时限，已停止。` : '任务已停止。';
     return 'Codex 本轮执行失败。';
@@ -395,8 +420,25 @@ async function runTask(job, items) {
   }
 }
 
-async function publish(job, result) {
-  if (await mayContinue(job.conversation, job.sender)) await notify(result, job.group?.chatId ?? job.sender);
+async function publish(job, result, deliver = false) {
+  const allowed = async () => !job.cancelDelivery && await mayContinue(job.conversation, job.sender);
+  if (!await allowed()) return;
+  const recipient = job.group?.chatId ?? job.sender;
+  const message = deliver ? attachmentLinks(result, config.workspace) : { text: result, attachments: [] };
+  // A text failure must not prevent otherwise deliverable media from reaching this chat.
+  try {
+    await notify(message.text.trim() || '本轮成果如下。', recipient);
+  } catch {
+    console.error('企微任务正文回执未确认，未自动重发');
+  }
+  if (!message.attachments.length) return;
+  job.delivering = true;
+  try {
+    const failures = await job.delivery.send(message.attachments);
+    if (failures.length && await allowed()) await notify(`附件交付情况：\n${failures.join('\n')}`, recipient);
+  } finally {
+    job.delivering = false;
+  }
 }
 
 async function executeJob(job) {
@@ -410,8 +452,9 @@ async function executeJob(job) {
     return group ? publish(job, result) : reply(frame, result);
   }
   await job.ack;
+  await prepareDelivery(job);
   const inputs = job.inputs ?? [messageInput(frame, group && frame.body.text ? text : undefined)];
-  const items = job.preparedItems ?? await codexInput(inputs);
+  const items = job.preparedItems ?? await codexInput(inputs, job);
   if (!items.length) {
     const result = '请发送文字、截图或附件。';
     return group ? publish(job, result) : reply(frame, result);
@@ -419,7 +462,7 @@ async function executeJob(job) {
   if (!await mayContinue(conversation, sender)) return;
   if (!job.ack) await reply(frame, '已接收，Codex 正在处理。');
   const result = await runTask(job, items);
-  if (result !== undefined) await publish(job, result).catch(() => console.error('企微任务结果发送失败'));
+  if (result !== undefined) await publish(job, result, job.completed).catch(() => console.error('企微任务结果发送失败'));
 }
 
 function dispatchJobs() {
@@ -464,7 +507,8 @@ async function steerOrQueue(active, followUp) {
     let items;
     try {
       const input = messageInput(frame, group && frame.body.text ? text : undefined);
-      items = await codexInput([input]);
+      await prepareDelivery(followUp);
+      items = await codexInput([input], followUp);
     } catch {
       return reply(frame, '未能读取这条补充的内容或附件，请核对后重新发送。');
     }
@@ -473,6 +517,8 @@ async function steerOrQueue(active, followUp) {
     followUp.preparedItems = items;
     if (isActive()) {
       try {
+        // The completion event can precede the steer acknowledgement.
+        for (const path of followUp.inputFiles) active.inputFiles.add(path);
         await run.app.request('turn/steer', {
           threadId: run.threadId, expectedTurnId: run.turnId, input: items, clientUserMessageId: messageId,
         });
@@ -499,17 +545,12 @@ function scheduleSteer(active, job) {
     .finally(() => { active.pendingSteers--; });
 }
 
-async function sendFile(path) {
+async function sendFile(path, job) {
   if (!path || isAbsolute(path)) throw new Error('请填写工作目录中的相对路径');
-  const absolute = await realpath(join(config.workspace, path));
-  const info = await stat(absolute);
-  if (!inside(config.workspace, absolute) || !info.isFile() || info.size > limit) {
-    throw new Error('仅可发送工作目录内不超过 20 MiB 的普通文件');
-  }
-  const data = await readFile(absolute);
-  if (data.length > limit) throw new Error('附件超过 20 MiB');
-  const uploaded = await client.uploadMedia(data, { type: 'file', filename: basename(absolute) });
-  await client.sendMediaMessage(state.owner, 'file', uploaded.media_id);
+  await prepareDelivery(job);
+  const absolute = resolve(config.workspace, path);
+  const failures = await job.delivery.send([{ path: absolute, name: basename(absolute) }]);
+  if (failures.length) await reply(job.frame, failures.join('\n'));
 }
 
 function commandHelp({ isGroup, isOwner, group }) {
@@ -604,6 +645,10 @@ async function receive(frame, key) {
   }
   if (text === '/stop') {
     const run = activeJob?.run;
+    if (activeJob?.delivering && (isOwner || activeJob.sender === sender)) {
+      activeJob.cancelDelivery = true;
+      return reply(frame, '已停止后续附件交付；已发送或正在确认回执的附件无法撤回。');
+    }
     if (!run || run.finished || (!isOwner && activeJob.sender !== sender)) {
       return reply(frame, '当前没有可停止的运行中任务。');
     }
@@ -621,7 +666,11 @@ async function receive(frame, key) {
     return reply(frame, '已记录一次性审批。');
   }
   if (!group && isOwner && text.startsWith('/file ')) {
-    await sendFile(text.slice(6).trim());
+    try {
+      await sendFile(text.slice(6).trim(), { conversation, sender, frame });
+    } catch {
+      await reply(frame, '未能读取文件，请使用工作目录中的相对路径。');
+    }
     return;
   }
   const draft = drafts.get(draftId);
