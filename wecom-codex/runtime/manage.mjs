@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { chmod, cp, mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
@@ -61,46 +61,48 @@ async function waitForBridge(accept, failure) {
 }
 
 async function updateBridge() {
-  const names = ['local.mjs', 'model-settings.mjs', 'codex.mjs', 'bridge.mjs'];
-  if (isWindows) names.push('windows-service.mjs');
-  const files = (await Promise.all(names.map(async name => {
-    const target = join(runtime, 'runtime', name);
-    const [previous, next] = await Promise.all([readFile(target), readFile(join(root, 'runtime', name))]);
-    return { target, temporary: `${target}.${randomUUID()}`, previous, next };
-  }))).filter(file => !file.previous.equals(file.next));
-  if (!files.length) return;
   const initial = await control('/status');
   if (initial.active || initial.waiting > 0) throw new Error('企微还有任务，请在任务结束后更新后台服务。');
-  async function replace(version) {
-    for (const file of files) {
-      await writeFile(file.temporary, file[version], { mode: 0o600, flag: 'wx' });
-      await rename(file.temporary, file.target);
-    }
-  }
-  const cleanStaging = () => Promise.all(files.map(file => rm(file.temporary, { force: true })));
+  const staged = await mkdtemp(join(directory, '.package-'));
+  const backup = join(directory, '.previous-' + randomUUID());
+  let replaced = false;
+  let stopped = false;
   const waitForReady = () => waitForBridge(status => status?.connected && status.paired === initial.paired,
     '企微后台服务未能恢复连接或配对状态。');
-
   try {
+    for (const name of ['runtime', 'skills', 'third-party', 'package.json', 'package-lock.json']) {
+      await cp(join(root, name), join(staged, name), { recursive: true });
+    }
+    installDependencies(staged);
+    const latest = await control('/status');
+    if (latest.active || latest.waiting > 0) throw new Error('企微还有任务，请在任务结束后更新后台服务。');
     await stop();
-    await replace('next');
+    stopped = true;
+    await rename(runtime, backup);
+    replaced = true;
+    await rename(staged, runtime);
     start();
     await waitForReady();
     console.log('企微后台服务已更新。');
   } catch (error) {
-    try {
-      await stop();
-      await cleanStaging();
-      await replace('previous');
-      start();
-      await waitForReady();
-    } catch (restoreError) {
-      throw new Error(`更新失败：${error.message} 旧后台服务未能恢复：${restoreError.message}`, { cause: error });
+    if (stopped) {
+      try {
+        await stop();
+        if (replaced) {
+          await rm(runtime, { recursive: true, force: true });
+          await rename(backup, runtime);
+        }
+        start();
+        await waitForReady();
+      } catch (restoreError) {
+        throw new Error('更新失败，旧后台服务未能恢复，请查看本机日志。', { cause: restoreError });
+      }
     }
-    throw new Error(`更新失败，旧后台服务已恢复。${error.message}`, { cause: error });
+    throw error;
   } finally {
-    await cleanStaging();
+    await rm(staged, { recursive: true, force: true });
   }
+  await rm(backup, { recursive: true, force: true });
 }
 
 async function ask(defaultWorkspace) {
@@ -160,7 +162,7 @@ async function setup(input) {
 
   await prepareDirectory();
   await mkdir(runtime, { recursive: true, mode: 0o700 });
-  await Promise.all(['runtime', 'package.json', 'package-lock.json'].map(name =>
+  await Promise.all(['runtime', 'skills', 'third-party', 'package.json', 'package-lock.json'].map(name =>
     cp(join(root, name), join(runtime, name), { recursive: true })));
   installDependencies(runtime);
 

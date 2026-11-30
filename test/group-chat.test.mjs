@@ -125,10 +125,12 @@ test('enabled groups keep their own Codex threads and receive only their own res
   await Promise.all([mkdir(dataDir, { recursive: true }), mkdir(sdkDir, { recursive: true })]);
   await Promise.all([
     cp(new URL('../wecom-codex/runtime', import.meta.url), join(home, 'runtime'), { recursive: true }),
+    cp(new URL('../wecom-codex/skills', import.meta.url), join(home, 'skills'), { recursive: true }),
     writeFile(codex, appServer, { mode: 0o700 }),
     writeFile(join(sdkDir, 'package.json'), JSON.stringify({ exports: './index.mjs' })),
     writeFile(join(sdkDir, 'index.mjs'), sdk),
     writeFile(join(home, 'test-clock.mjs'), `
+      globalThis.fetch = async () => ({ ok: false, json: async () => ({ errcode: 853006 }) });
       const set = globalThis.setTimeout;
       globalThis.setTimeout = (callback, delay, ...args) =>
         set(callback, delay === 60_000 || delay === 180_000 ? 250 : delay === 15_000 ? 1_000 : delay, ...args);
@@ -201,10 +203,22 @@ test('enabled groups keep their own Codex threads and receive only their own res
 
   try {
     await waitFor(event => event.type === 'ready');
+    const privateHelp = await command('private-help', '/help');
+    for (const line of ['/ping　确认机器人在线', '/status　查看当前任务', '/new　下一条任务开启新 Codex 会话',
+      '/stop　停止当前聊天', '/collect　开始暂存', '/analyze [问题]　提交暂存材料', '/discard　清空',
+      '/file 相对路径　发送工作目录内的文件', '/approve 审批码　批准', '/reject 审批码　拒绝']) {
+      assert.ok(privateHelp.includes(line), line);
+    }
+    assert.doesNotMatch(privateHelp, /\/group-o[nf]/u);
+    assert.match(await command('unknown-private', '/unknown'), /发 \/help 查看可用指令/);
+    assert.match(await command('disabled-group-help', '@机器人 /help', 'group-a'), /\/group-on　启用本群/);
     if (windows) assert.deepEqual(await hook('no-token', 'local-desktop-thread', false), { error: '本机连接未授权' });
     send('unauthorized-enable', '@机器人 /group-on', 'group-a', 'other');
     assert.match(await command('before', '@机器人 /ping', 'group-a'), /尚未启用/);
     assert.match(await command('enable-a', '@机器人 /group-on', 'group-a'), /本群已启用/);
+    const groupHelp = await command('owner-group-help', '@机器人 /help', 'group-a');
+    assert.match(groupHelp, /\/group-off　停用本群/u);
+    assert.doesNotMatch(groupHelp, /\/(file|approve|reject)/u);
     assert.match(await command('enable-b', '@企微 Codex\u2005/group-on', 'group-b'), /本群已启用/);
     assert.match(await command('ping', '@机器人 /ping', 'group-a'), /pong/);
     send('unauthorized-task', '@机器人 不允许执行', 'group-a', 'other');
@@ -224,6 +238,9 @@ test('enabled groups keep their own Codex threads and receive only their own res
     assert.equal(await result('private-next', '继续私聊', '继续私聊'), 'existing-private');
 
     await setAccess(memberAccessModes.group);
+    const guestHelp = await command('guest-group-help', '@机器人 /help', 'group-b', 'other');
+    assert.match(guestHelp, /\/stop　停止自己发起的当前任务/u);
+    assert.doesNotMatch(guestHelp, /\/(new|group-off|file|approve|reject)/u);
     send('unauthorized-private', '群权限不能私聊', undefined, 'other');
     assert.match(await command('guest-group-ping', '@机器人 /ping', 'group-b', 'other'), /pong/);
     assert.equal(await result('guest-group', '@机器人 群成员验证任务', '群成员验证任务', 'group-b', 'other'), threadB);

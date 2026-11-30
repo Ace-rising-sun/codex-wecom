@@ -15,6 +15,8 @@ const fixedPaths = new Set([
   'wecom-codex/hooks/hooks.json',
   'wecom-codex/package.json',
   'wecom-codex/package-lock.json',
+  'wecom-codex/third-party/wecom-cli-LICENSE',
+  'wecom-codex/third-party/README.md',
 ]);
 const sourcePaths = [
   /^docs\/[a-z0-9.-]+\.md$/,
@@ -22,6 +24,7 @@ const sourcePaths = [
   /^test\/[a-z0-9.-]+\.test\.mjs$/,
   /^wecom-codex\/(?:hooks|runtime)\/[a-z0-9.-]+\.(?:mjs|html|sh)$/,
   /^wecom-codex\/skills\/[a-z0-9-]+\/SKILL\.md$/,
+  /^wecom-codex\/skills\/wecomcli-[a-z0-9-]+\/(?:references|scripts|assets)\/[a-zA-Z0-9_./-]+\.(?:md|py|json|jsx|slide|txt)$/,
 ];
 const sensitiveContent = [
   /\/(?:Users|home|(?:private\/)?var\/folders)\/[^/\s"'<>]+/i,

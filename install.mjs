@@ -35,7 +35,7 @@ async function stage(installDir) {
     await Promise.all([
       cp(join(root, '.agents', 'plugins', 'marketplace.json'), join(catalogDir, 'marketplace.json')),
       cp(join(root, 'LICENSE'), join(staging, 'LICENSE')),
-      ...['.codex-plugin', '.mcp.json', 'hooks', 'runtime', 'skills', 'package.json', 'package-lock.json']
+      ...['.codex-plugin', '.mcp.json', 'hooks', 'runtime', 'skills', 'third-party', 'package.json', 'package-lock.json']
         .map(name => cp(join(root, pluginName, name), join(pluginDir, name), { recursive: true })),
     ]);
 
@@ -122,8 +122,13 @@ async function install(project) {
   const manager = join(installDir, pluginName, 'runtime', 'manage.mjs');
   const manage = (...args) => run(process.execPath, [manager, ...args]);
   let status = await readBridgeStatus();
-  if (!status && await readJson(configFile, null)) {
-    manage('start');
+  const previous = await readJson(configFile, null);
+  if (!status && previous) {
+    manage('stop');
+    execFileSync(process.execPath, [manager, 'configure-stdin'], {
+      input: JSON.stringify(previous), encoding: 'utf8', windowsHide: true,
+      stdio: ['pipe', 'pipe', 'inherit'],
+    });
     for (let attempt = 0; attempt < 60 && !status; attempt++) {
       await pause(300);
       status = await readBridgeStatus();

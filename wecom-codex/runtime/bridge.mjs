@@ -4,10 +4,15 @@ import { chmod, mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/p
 import { basename, isAbsolute, join, relative, sep } from 'node:path';
 import { WSClient, generateReqId } from '@wecom/aibot-node-sdk';
 import { Codex } from './codex.mjs';
+import { businessContext, checkCliAuthorization } from './cli.mjs';
 import { configFile, directory, isWindows, prepareDirectory, readJson, saveJson, socket, stateFile } from './local.mjs';
 import { memberAccessModes, personaStyles, readMemberAccess, readModelSettings, readPreferences } from './model-settings.mjs';
 
 const config = await readJson(configFile);
+const officeContext = await businessContext();
+const checkOfficeAuthorization = () => checkCliAuthorization().catch(() => console.error('企微办公授权检查未完成'));
+void checkOfficeAuthorization();
+setInterval(checkOfficeAuthorization, 60 * 60_000).unref();
 if (isWindows && !/^[a-f0-9]{64}$/.test(config.controlKey ?? '')) {
   throw new Error('Windows 后台缺少本机连接密钥。请重新运行安装程序。');
 }
@@ -339,6 +344,7 @@ async function runTask(job, items) {
     await Promise.all([readModelSettings(), readPreferences()]);
   const instruction = persona.style === 'custom' ? persona.instructions : personaStyles[persona.style].instruction;
   const additionalContext = {
+    'wecom-codex-business': { kind: 'application', value: officeContext },
     'wecom-codex-persona': {
       kind: 'application',
       value: `本轮企微回复的人设如下，以它为准。只用于称呼、语气和表达方式。任务、权限和准确性要求照常。\n${instruction}`,
@@ -506,6 +512,38 @@ async function sendFile(path) {
   await client.sendMediaMessage(state.owner, 'file', uploaded.media_id);
 }
 
+function commandHelp({ isGroup, isOwner, group }) {
+  if (isGroup && !group) {
+    return '本群尚未启用企微 Codex。\n@机器人 /group-on　启用本群，之后可在群里派发任务。';
+  }
+  const lines = [
+    '企微 Codex 指令',
+    ...(isGroup ? ['群里使用指令时请先 @ 机器人。'] : []),
+    '',
+    '/help　查看可用指令和用法。',
+    '/ping　确认机器人在线。',
+    '/status　查看当前任务、排队和暂存材料数量。',
+  ];
+  if (!isGroup || isOwner) lines.push('/new　下一条任务开启新 Codex 会话，旧会话仍可在历史中查看。');
+  lines.push(
+    isGroup && !isOwner ? '/stop　停止自己发起的当前任务。' : '/stop　停止当前聊天正在运行的任务。',
+    '',
+    '/collect　开始暂存接下来发送的文字和附件。',
+    '/analyze [问题]　提交暂存材料，一起分析。可直接发 /analyze，或发 /analyze 检查重复节点。',
+    '/discard　清空自己的暂存材料并结束收集。',
+  );
+  if (isGroup && isOwner) lines.push('', '/group-off　停用本群，请求停止运行中的任务，并清空本群队列和暂存材料。');
+  if (!isGroup && isOwner) {
+    lines.push(
+      '',
+      '/file 相对路径　发送工作目录内的文件。例如 /file notes.txt。',
+      '/approve 审批码　批准本次权限请求。',
+      '/reject 审批码　拒绝本次权限请求。',
+    );
+  }
+  return lines.join('\n');
+}
+
 async function receive(frame, key) {
   const message = frame.body;
   if (typeof message?.from?.userid !== 'string' || !message.from.userid
@@ -545,11 +583,12 @@ async function receive(frame, key) {
     await save();
     return reply(frame, '本群已关闭企微 Codex。');
   }
-  if (isGroup && !group) {
+  if (isGroup && !group && text !== '/help') {
     await save();
     return reply(frame, '本群尚未启用。由已配对账号 @ 机器人发送 /group-on 开启，任务结果将发到本群。');
   }
   await save();
+  if (text === '/help') return reply(frame, commandHelp({ isGroup, isOwner, group }));
 
   const conversation = group ?? (isOwner ? state : state.direct.find(item => item.userId === sender));
   const draftId = JSON.stringify([key, sender]);
@@ -597,9 +636,7 @@ async function receive(frame, key) {
   }
   const analyze = /^\/analyze(?:\s+([\s\S]+))?$/u.exec(text);
   if (text.startsWith('/') && text !== '/new' && !analyze) {
-    const commands = '/ping、/status、/new、/stop、/collect、/analyze、/discard';
-    return reply(frame, group ? `本群支持 ${commands} 和 /group-off。`
-      : isOwner ? `支持 ${commands} 和 /file 相对路径。` : `支持 ${commands}。`);
+    return reply(frame, '未识别这条指令。发 /help 查看可用指令和用法。');
   }
   let inputs;
   if (analyze) {

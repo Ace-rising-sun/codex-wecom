@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
+import { cliEnvironment } from './cli.mjs';
 
 export class Codex {
   #child;
@@ -14,7 +15,7 @@ export class Codex {
     const script = executable.endsWith('.cjs');
     const child = spawn(script ? process.execPath : executable, script ? [executable, ...args] : args, {
       cwd: directory,
-      env: childEnv,
+      env: cliEnvironment(childEnv),
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'ignore'],
     });
@@ -51,7 +52,7 @@ export class Codex {
     });
 
     this.ready = this.request('initialize', {
-      clientInfo: { name: 'wecom_codex_local', title: 'WeCom Codex Local', version: '0.6.0' },
+      clientInfo: { name: 'wecom_codex_local', title: 'WeCom Codex Local', version: '0.8.0' },
       capabilities: { experimentalApi: true },
     }).then(() => this.#write({ method: 'initialized' }));
   }

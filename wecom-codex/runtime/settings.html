@@ -63,6 +63,13 @@
       <button id="access-save" disabled>保存权限</button>
       <output id="access-status" aria-live="polite"></output>
     </form>
+    <section>
+      <h2>企微办公能力</h2>
+      <p>已集成待办、日程、会议、文档、表格、邮件、微盘和通讯录等工具。保存下方机器人 ID 和密钥后，办公能力自动连接。</p>
+      <button id="cli-refresh" type="button">检查授权</button>
+      <output id="cli-status" aria-live="polite"></output>
+      <p>后台每天自动换取令牌并检查连接。业务权限有效期由企微控制，各项权限以授权页面和实际调用结果为准。</p>
+    </section>
     <form id="bot-form">
       <h2>企微机器人</h2>
       <label>Bot ID<input id="bot-id" required spellcheck="false" autocomplete="off" maxlength="160"></label>
@@ -183,6 +190,40 @@
       element('bot-save').disabled = false;
     }
 
+    let cliPoll;
+    async function loadCli() {
+      const state = await tool('wecom.cli.status');
+      const health = {
+        available: '最近检查的身份接口可用，业务能力权限以实际调用为准。',
+        credentials_rejected: '机器人凭据未通过验证，请检查下方 ID 和密钥。',
+        permission_required: '接口权限需要确认，请检查企微授权页面。',
+        check_failed: '最近一次自动连接未完成，可稍后检查。',
+        unconfigured: '请先保存下方机器人 ID 和密钥。',
+        renewing: '正在自动连接办公能力…',
+      };
+      const checked = state.health ? ' ' + health[state.health.state] + ' 检查时间 ' +
+        new Date(state.health.checkedAt).toLocaleString() : '';
+      element('cli-status').textContent = state.renewing ? '正在自动连接办公能力…'
+        : !state.installed ? '内置工具未就绪，请重新运行插件安装程序。'
+        : state.authorized ? (state.health?.state === 'available' ? '已自动连接。' : '已保存办公令牌。') + checked
+        : checked || '保存下方机器人 ID 和密钥后自动连接。';
+      clearTimeout(cliPoll);
+      if (state.renewing) cliPoll = setTimeout(() => {
+        loadCli().catch(error => { element('cli-status').textContent = error.message; });
+      }, 2000);
+    }
+
+    element('cli-refresh').addEventListener('click', async () => {
+      element('cli-refresh').disabled = true;
+      element('cli-status').textContent = '正在检查授权…';
+      try {
+        await tool('wecom.cli.check');
+        await loadCli();
+      } catch (error) { element('cli-status').textContent = error.message; }
+      finally { element('cli-refresh').disabled = false; }
+    });
+    window.addEventListener('pagehide', () => clearTimeout(cliPoll));
+
     async function seal(secret) {
       if (!globalThis.crypto?.subtle) throw new Error('当前界面无法加密 Secret，请重新打开插件设置。');
       const key = await crypto.subtle.importKey('spki', Uint8Array.from(atob(credentialKey.publicKey), char => char.charCodeAt(0)),
@@ -265,6 +306,7 @@
           botId: element('bot-id').value.trim(), workspace: element('workspace').value.trim(),
           token: credentialKey.token, ...(secret ? { sealedSecret: await seal(secret) } : {}),
         });
+        await loadCli();
         status.textContent = result.paired ? '已连接，原私聊绑定有效。' : `已连接。在企微私聊发送 ${result.pair} 完成配对。`;
       } catch (error) { status.textContent = error.message; }
       finally { await loadBot({ setFields: false }).catch(() => { button.disabled = true; }); }
@@ -284,6 +326,7 @@
               element('access-status').textContent = error.message;
             }),
             loadBot().catch(error => { element('bot-status').textContent = error.message; }),
+            loadCli().catch(error => { element('cli-status').textContent = error.message; }),
           ]);
         })
         .catch(error => { element('bot-status').textContent = error.message; });

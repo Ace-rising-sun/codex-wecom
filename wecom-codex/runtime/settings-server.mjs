@@ -2,11 +2,12 @@ import { constants, generateKeyPairSync, privateDecrypt, randomUUID } from 'node
 import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { configureBot, readBotSettings } from './bot-settings.mjs';
+import { checkCliAuthorization, cliStatus } from './cli.mjs';
 import { listHistory, openHistoryThread } from './history.mjs';
 import { efforts, maxTaskTimeoutMinutes, memberAccessModes, messageModes, personaLimit, personaStyles, readMemberAccess, readModelSettings,
   readPreferences, updateMemberAccess, updateModelSettings, updatePreferences } from './model-settings.mjs';
 
-const serverInfo = { name: 'wecom-settings', version: '0.6.0' };
+const serverInfo = { name: 'wecom-settings', version: '0.8.0' };
 const resourceUri = 'ui://wecom-codex/settings';
 const resource = { uri: resourceUri, name: '企微 Codex 设置', mimeType: 'text/html;profile=mcp-app' };
 const historyUri = 'ui://wecom-codex/history';
@@ -32,6 +33,14 @@ const fields = {
 };
 const appOnly = { ui: { visibility: ['app'] } };
 const tools = [
+  {
+    name: 'wecom.cli.status', title: '查看企微办公授权', inputSchema: object({}),
+    annotations: { readOnlyHint: true }, _meta: appOnly,
+  },
+  {
+    name: 'wecom.cli.check', title: '检查企微办公授权', inputSchema: object({}),
+    _meta: appOnly,
+  },
   {
     name: nativeSettings.readTool, title: '读取企微设置入口', inputSchema: object({}),
     outputSchema: { type: 'object', properties: { schema: { type: 'object' }, values: { type: 'object' },
@@ -133,6 +142,8 @@ function readSecret({ token, sealedSecret = '' }) {
 
 async function callTool(name, args) {
   switch (name) {
+    case 'wecom.cli.status': return cliStatus();
+    case 'wecom.cli.check': await checkCliAuthorization({ force: true }); return cliStatus();
     case nativeSettings.readTool: return {
       schema: { type: 'object', properties: {} }, values: {},
       layout: [{ kind: 'group', title: '企微 Codex', items: [
@@ -173,7 +184,9 @@ async function callTool(name, args) {
       if (savingBot) throw new Error('连接配置正在保存，请稍后再试。');
       savingBot = true;
       try {
-        return await configureBot({ botId: args.botId, workspace: args.workspace, secret: readSecret(args) });
+        const result = await configureBot({ botId: args.botId, workspace: args.workspace, secret: readSecret(args) });
+        await checkCliAuthorization();
+        return result;
       } finally {
         savingBot = false;
       }
