@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -32,6 +32,9 @@ const sdk = `
       record({ type: 'message', to, text: body.markdown.content });
     }
     async downloadFile(url) {
+      record({ type: 'download', url });
+      if (url === 'download-fail') throw new Error('fixture download failure');
+      if (url.startsWith('bytes:')) return { buffer: Buffer.alloc(Number(url.slice(6))), filename: 'fixture.bin' };
       return { buffer: Buffer.from(url), filename: 'fixture.png' };
     }
     async uploadMedia(data, options) {
@@ -194,8 +197,8 @@ test('enabled groups keep their own Codex threads and receive only their own res
     return event.text.slice(0, -expected.length - 1);
   }
   const setAccess = mode => writeFile(join(dataDir, 'member-access.json'), JSON.stringify(mode));
-  const setPreferences = (persona, localNotices, taskTimeoutMinutes = 0, messageMode) =>
-    writeFile(join(dataDir, 'preferences.json'), JSON.stringify({ persona, localNotices, taskTimeoutMinutes, messageMode }));
+  const setPreferences = (persona, localNotices, taskTimeoutMinutes = 0, messageMode, collectionLimits) =>
+    writeFile(join(dataDir, 'preferences.json'), JSON.stringify({ persona, localNotices, taskTimeoutMinutes, messageMode, collectionLimits }));
   async function waitStarted(name) {
     for (let attempt = 0; attempt < 200; attempt++) {
       const id = await readFile(join(home, 'started-' + name), 'utf8').catch(error => {
@@ -357,6 +360,7 @@ test('enabled groups keep their own Codex threads and receive only their own res
     send('collect-image', '', undefined, 'paired', { msgtype: 'image', image: { url: 'image-fixture' } });
     const imageReply = await waitFor(event => event.type === 'reply' && event.id === 'collect-image');
     assert.match(imageReply.text, /已收集 2 条/);
+    assert.equal(events.filter(event => event.type === 'download' && event.url === 'image-fixture').length, 1);
     assert.match(await command('collect-status', '/status'), /空闲，等待任务 0 个。你有 2 条/);
     assert.ok(events.every(event => event.type !== 'message' || !event.text.includes('执行记录中有重复节点')));
     assert.match(await command('collect-submit', '/analyze 判断是否重复执行'), /按顺序处理/);
@@ -367,7 +371,75 @@ test('enabled groups keep their own Codex threads and receive only their own res
     assert.deepEqual(batch[1], { type: 'text', text: '执行记录中有重复节点' });
     assert.equal(batch[2].type, 'localImage');
     assert.equal(await readFile(batch[2].path, 'utf8'), 'image-fixture');
+    assert.equal(events.filter(event => event.type === 'download' && event.url === 'image-fixture').length, 1);
     assert.match(await command('collect-resubmit', '/analyze'), /没有待分析的材料/);
+
+    // Default collection passes the old 12-message boundary and accepts more than four attachments.
+    assert.match(await command('long-collect', '/collect'), /消息条数不限/u);
+    for (let i = 1; i <= 14; i++) assert.match(await command('long-' + i, 'long-material-' + i), new RegExp('已收集 ' + i + ' 条'));
+    for (let i = 1; i <= 5; i++) {
+      send('five-files-' + i, '', undefined, 'paired', { msgtype: 'file', file: { url: 'bytes:' + i } });
+      assert.match((await waitFor(event => event.type === 'reply' && event.id === 'five-files-' + i)).text,
+        new RegExp('已收集 ' + (14 + i) + ' 条'));
+    }
+    assert.match(await command('long-submit', '/analyze 长材料提交'), /按顺序处理/u);
+    await waitFor(event => event.type === 'message' && event.text?.includes('长材料提交'));
+    const longBatch = JSON.parse(await readFile(join(home, 'last-turn-input.json')));
+    assert.equal(longBatch.length, 20);
+
+    const small = { maxMessages: 5, maxAttachments: 2, maxTextChars: 100, maxAttachmentMiB: 1 };
+    await setPreferences(ordinary, true, 0, undefined, small);
+    await command('limit-begin', '/collect');
+    for (let i = 1; i <= 4; i++) {
+      const text = await command('limit-' + i, '短材料' + i);
+      if (i === 4) assert.match(text, /接近消息条数上限/u);
+    }
+    assert.match(await command('limit-five', '第五条'), /已达到消息条数上限/u);
+    assert.match(await command('limit-six', '未接收的第六条'), /未收集本条「未接收的第六条」.*已保留前 5 条/u);
+    // Raising the setting applies immediately to the same batch.
+    await setPreferences(ordinary, true, 0, undefined, { ...small, maxMessages: 10 });
+    assert.match(await command('limit-six-retry', '重发第六条'), /已收集 6 条/u);
+    await command('limit-discard', '/discard');
+
+    await setPreferences(ordinary, true, 0, undefined, { ...small, maxMessages: 0, maxTextChars: 10 });
+    await command('text-begin', '/collect');
+    assert.match(await command('text-8', '一二三四五六七八'), /接近文本字符数上限/u);
+    assert.match(await command('text-rejected', '九十十一'), /未收集本条.*文本超过 10 字符.*已保留前 1 条/u);
+    // Lowering a limit keeps previously accepted material submit-able.
+    await setPreferences(ordinary, true, 0, undefined, { ...small, maxTextChars: 5 });
+    await command('text-lower-submit', '/analyze 已收材料仍可提交');
+    await waitFor(event => event.type === 'message' && event.text?.includes('已收材料仍可提交'));
+
+    await setPreferences(ordinary, true, 0, undefined, small);
+    const filesBeforeBatch = await readdir(join(dataDir, 'attachments'));
+    await command('bytes-begin', '/collect');
+    send('bytes-first', '', undefined, 'paired', { msgtype: 'file', file: { url: 'bytes:900000' } });
+    assert.match((await waitFor(event => event.type === 'reply' && event.id === 'bytes-first')).text, /接近附件总量上限/u);
+    send('bytes-second', '附带的文字也不能单独收集', undefined, 'paired', {
+      msgtype: 'mixed', mixed: { msg_item: [{ msgtype: 'image', image: { url: 'bytes:200000' } }] },
+    });
+    assert.match((await waitFor(event => event.type === 'reply' && event.id === 'bytes-second')).text,
+      /未收集本条.*附件总量超过本批剩余容量.*已保留前 1 条/u);
+    send('bytes-fail', '', undefined, 'paired', { msgtype: 'file', file: { url: 'download-fail' } });
+    assert.match((await waitFor(event => event.type === 'reply' && event.id === 'bytes-fail')).text, /本条文字和附件均未加入/u);
+    send('oversized-file', '', undefined, 'paired', { msgtype: 'file', file: { url: 'bytes:20971521' } });
+    assert.match((await waitFor(event => event.type === 'reply' && event.id === 'oversized-file')).text,
+      /未收集本条.*单个附件超过 20 MiB.*已保留前 1 条/u);
+    assert.match(await command('bytes-status', '/status'), /你有 1 条材料.*1 个附件/u);
+    await command('bytes-discard', '/discard');
+    assert.deepEqual(await readdir(join(dataDir, 'attachments')), filesBeforeBatch);
+    const stored = await readdir(join(dataDir, 'attachments'));
+    await command('atomic-begin', '/collect');
+    send('atomic-media', '混合消息不能只收其中一部分', undefined, 'paired', {
+      msgtype: 'mixed', mixed: { msg_item: [
+        { msgtype: 'image', image: { url: 'bytes:1000' } },
+        { msgtype: 'image', image: { url: 'bytes:2000000' } },
+      ] },
+    });
+    assert.match((await waitFor(event => event.type === 'reply' && event.id === 'atomic-media')).text, /未收集本条.*已保留前 0 条/u);
+    assert.deepEqual(await readdir(join(dataDir, 'attachments')), stored);
+    await command('atomic-discard', '/discard');
+    await setPreferences(ordinary, true);
 
     await setAccess(memberAccessModes.group);
     assert.match(await command('owner-draft-start', '@机器人 /collect', 'group-b'), /已开始收集/);

@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
-import { chmod, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, open, realpath, rm } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { WSClient, generateReqId } from '@wecom/aibot-node-sdk';
 import { Codex } from './codex.mjs';
@@ -8,6 +8,7 @@ import { businessContext, checkCliAuthorization } from './cli.mjs';
 import { configFile, directory, isWindows, prepareDirectory, readJson, saveJson, socket, stateFile } from './local.mjs';
 import { memberAccessModes, personaStyles, readMemberAccess, readModelSettings, readPreferences } from './model-settings.mjs';
 import { attachmentLinks, deliveryContext, MediaDelivery } from './media.mjs';
+import { collectionCapacity, collectionProgress, collectionRejection, collectionWarning, textCharacters } from './collection.mjs';
 
 const config = await readJson(configFile);
 const officeContext = await businessContext();
@@ -33,8 +34,6 @@ const running = new Map();
 const waiting = [];
 const drafts = new Map();
 const maxDrafts = 16;
-const maxDraftMessages = 12;
-const maxAttachments = 4;
 const admissions = new Map();
 const runsByThread = new Map();
 const approvals = new Map();
@@ -315,48 +314,84 @@ async function prepareDelivery(job) {
   await job.deliveryReady;
 }
 
-async function codexInput(inputs, job) {
-  if (inputs.reduce((count, input) => count + input.media.length, 0) > maxAttachments) {
-    throw new Error('一次最多接收四个附件');
-  }
-  const items = [];
-  for (const input of inputs) {
-    items.push(...input.items);
+async function removeInputFiles(inputs) {
+  await Promise.all(inputs.flatMap(input => input.files ?? []).map(path => rm(path, { force: true })))
+    .catch(() => console.error('未能清理暂存材料的附件'));
+}
+
+async function prepareInput(input, remainingBytes = Infinity) {
+  if (input.files) return input;
+  const items = [...input.items];
+  const files = [];
+  let attachmentBytes = 0;
+  try {
     for (const { item, image } of input.media) {
       const { buffer, filename } = await client.downloadFile(item.url, item.aeskey);
-      if (buffer.length > limit) throw new Error('单个附件超过 20 MiB');
+      const reason = buffer.length > limit ? '单个附件超过 20 MiB'
+        : attachmentBytes + buffer.length > remainingBytes ? '附件总量超过本批剩余容量' : undefined;
+      if (reason) throw Object.assign(new Error(reason), { collectionReason: reason });
       const root = join(directory, 'attachments');
       await mkdir(root, { mode: 0o700, recursive: true });
       const name = basename(filename || 'attachment').replace(/[^\p{L}\p{N}._-]/gu, '_').slice(0, 75);
       const path = join(root, `${generateReqId('attachment')}-${name}`);
-      await writeFile(path, buffer, { mode: 0o600, flag: 'wx' });
-      job.inputFiles.add(await realpath(path));
+      const handle = await open(path, 'wx', 0o600);
+      files.push(path);
+      try { await handle.writeFile(buffer); } finally { await handle.close(); }
+      attachmentBytes += buffer.length;
       if (image || /\.(png|jpe?g|gif|webp)$/i.test(name)) {
         items.push({ type: 'localImage', path });
       } else {
         items.push({ type: 'text', text: `企微附件已保存到本机，请按需读取 ${JSON.stringify(path)}。` });
       }
     }
+    return { items, media: [], files, attachmentBytes };
+  } catch (error) {
+    await removeInputFiles([{ files }]);
+    throw error;
+  }
+}
+
+async function codexInput(inputs, job) {
+  const items = [];
+  for (const input of inputs) {
+    const prepared = await prepareInput(input);
+    items.push(...prepared.items);
+    for (const path of prepared.files) job.inputFiles.add(await realpath(path));
   }
   return items;
 }
 
 function clearChatDrafts(key) {
   for (const [id, draft] of drafts) {
-    if (draft.key === key) drafts.delete(id);
+    if (draft.key === key) {
+      drafts.delete(id);
+      void removeInputFiles(draft.inputs);
+    }
   }
 }
 
-function collectMessage(draft, input) {
+async function collectMessage(draft, input, allowed) {
   if (!input.items.length && !input.media.length) return '请发送文字、截图或附件。';
-  if (draft.inputs.length >= maxDraftMessages) {
-    return `已收集 ${maxDraftMessages} 条，请发 /analyze 先处理本批。`;
+  const { collectionLimits: limits } = await readPreferences();
+  const preview = noticePreview(input.items.find(item => item.type === 'text')?.text) || '图片/附件';
+  const rejected = reason => `未收集本条「${preview}」：${reason}。已保留前 ${draft.inputs.length} 条材料。可发 /analyze 处理本批，或调整插件的材料收集设置后重发本条。`;
+  const reason = collectionRejection(draft, input, limits);
+  if (reason) return rejected(reason);
+  let prepared;
+  try {
+    prepared = await prepareInput(input, limits.maxAttachmentMiB * 1024 * 1024 - draft.attachmentBytes);
+  } catch (error) {
+    return rejected(error.collectionReason ?? '附件未能下载，本条文字和附件均未加入');
   }
-  const mediaCount = draft.mediaCount + input.media.length;
-  if (mediaCount > maxAttachments) return '一批最多四个附件，请发 /analyze 先处理本批。';
-  draft.inputs.push(input);
-  draft.mediaCount = mediaCount;
-  return `已收集 ${draft.inputs.length} 条材料。`;
+  if (!await allowed()) {
+    await removeInputFiles([prepared]);
+    return;
+  }
+  draft.inputs.push(prepared);
+  draft.mediaCount += input.media.length;
+  draft.textChars += textCharacters(input);
+  draft.attachmentBytes += prepared.attachmentBytes;
+  return `已收集 ${draft.inputs.length} 条材料（${collectionProgress(draft)}）。${collectionWarning(draft, limits)}`;
 }
 
 async function runTask(job, items) {
@@ -569,7 +604,7 @@ function commandHelp({ isGroup, isOwner, group }) {
   lines.push(
     isGroup && !isOwner ? '/stop　停止自己发起的当前任务。' : '/stop　停止当前聊天正在运行的任务。',
     '',
-    '/collect　开始暂存接下来发送的文字和附件。',
+    '/collect　开始暂存接下来发送的文字和附件。收集上限可在插件设置的“材料收集”中调整。',
     '/analyze [问题]　提交暂存材料，一起分析。可直接发 /analyze，或发 /analyze 检查重复节点。',
     '/discard　清空自己的暂存材料并结束收集。',
   );
@@ -638,7 +673,8 @@ async function receive(frame, key) {
   if (text === '/status') {
     const queued = waiting.filter(job => job.key === key).length;
     const draft = drafts.get(draftId);
-    const collected = draft ? `你有 ${draft.inputs.length} 条材料待分析，发 /analyze 提交。` : '';
+    const { collectionLimits } = await readPreferences();
+    const collected = draft ? `你有 ${draft.inputs.length} 条材料待分析（${collectionProgress(draft)}），发 /analyze 提交。\n${collectionCapacity(collectionLimits)}${collectionWarning(draft, collectionLimits)}\n` : '';
     const summary = `${activeJob ? '本会话正在运行' : '本会话空闲'}，等待任务 ${queued} 个。${collected}`;
     return reply(frame, !group && isOwner
       ? `${summary}全部企微会话运行中 ${running.size} 个，等待 ${waiting.length} 个。` : summary);
@@ -675,13 +711,17 @@ async function receive(frame, key) {
   }
   const draft = drafts.get(draftId);
   if (text === '/collect') {
-    if (draft) return reply(frame, `正在收集，已有 ${draft.inputs.length} 条材料。`);
+    const { collectionLimits } = await readPreferences();
+    if (draft) return reply(frame, `正在收集，已有 ${draft.inputs.length} 条材料（${collectionProgress(draft)}）。\n${collectionCapacity(collectionLimits)}${collectionWarning(draft, collectionLimits)}`);
     if (drafts.size >= maxDrafts) return reply(frame, '暂存已满，请稍后再发。');
-    drafts.set(draftId, { key, inputs: [], mediaCount: 0 });
-    return reply(frame, '已开始收集。发完后用 /analyze 提交，或用 /discard 清空。');
+    drafts.set(draftId, { key, inputs: [], mediaCount: 0, textChars: 0, attachmentBytes: 0 });
+    return reply(frame, `已开始收集。发完后用 /analyze 提交，或用 /discard 清空。\n${collectionCapacity(collectionLimits)}`);
   }
   if (text === '/discard') {
-    return reply(frame, drafts.delete(draftId) ? '已清空你暂存的材料。' : '你还没有待分析的材料。');
+    if (!draft) return reply(frame, '你还没有待分析的材料。');
+    drafts.delete(draftId);
+    await removeInputFiles(draft.inputs);
+    return reply(frame, '已清空你暂存的材料。');
   }
   const analyze = /^\/analyze(?:\s+([\s\S]+))?$/u.exec(text);
   if (text.startsWith('/') && text !== '/new' && !analyze) {
@@ -697,7 +737,10 @@ async function receive(frame, key) {
     inputs = [{ items: [{ type: 'text', text: prompt }], media: [] }, ...(draft?.inputs ?? [])];
   } else if (text !== '/new' && draft) {
     const input = messageInput(frame, group && message.text ? text : undefined);
-    return reply(frame, collectMessage(draft, input));
+    const response = await collectMessage(draft, input, async () => await memberMayUse(sender, isGroup)
+      && (!isGroup || state.groups.includes(group)));
+    if (response !== undefined) return reply(frame, response);
+    return;
   }
   const job = { key, conversation, sender, messageId: message.msgid, group, frame, text, inputs };
   if (!analyze && text !== '/new' && activeJob?.sender === sender && activeJob.text !== '/new'

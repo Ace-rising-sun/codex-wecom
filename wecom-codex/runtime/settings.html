@@ -46,6 +46,17 @@
       <button id="execution-save" disabled>保存任务执行设置</button>
       <output id="execution-status" aria-live="polite"></output>
     </form>
+    <form id="collection-form">
+      <h2>材料收集</h2>
+      <p>使用 /collect 连续发送材料，再用 /analyze 一起处理。默认不限制消息条数和附件个数，按总量控制。</p>
+      <label>每批消息上限（条，0 表示不限）<input id="collection-maxMessages" type="number" min="0" step="1" required></label>
+      <label>每批附件上限（个，0 表示不限）<input id="collection-maxAttachments" type="number" min="0" step="1" required></label>
+      <label>文本总量（字符）<input id="collection-maxTextChars" type="number" min="1" step="1" required></label>
+      <label>附件总量（MiB）<input id="collection-maxAttachmentMiB" type="number" min="1" step="1" required></label>
+      <p>接近上限时会提醒。超限的整条消息不会收集，已收材料会保留。保存后立即用于后续收集；不会自动删减已有材料。单个附件最多 20 MiB。</p>
+      <button id="collection-save" disabled>保存材料收集设置</button>
+      <output id="collection-status" aria-live="polite"></output>
+    </form>
     <form id="preferences-form">
       <h2>回复与通知</h2>
       <label>机器人人设<select id="persona-style" required></select></label>
@@ -135,6 +146,10 @@
       element('task-timeout-minutes').max = info.schema.properties.taskTimeoutMinutes.maximum;
       showTaskTimeout();
       element('execution-save').disabled = false;
+      for (const key of Object.keys(info.schema.properties.collectionLimits.properties)) {
+        element('collection-' + key).value = info.values.collectionLimits[key];
+      }
+      element('collection-save').disabled = false;
       const persona = info.schema.properties.persona.properties;
       for (const option of persona.style.oneOf) {
         element('persona-style').append(new Option(option.title, option.const));
@@ -263,6 +278,21 @@
       finally { button.disabled = false; }
     });
 
+    element('collection-form').addEventListener('submit', async event => {
+      event.preventDefault();
+      const button = element('collection-save');
+      const status = element('collection-status');
+      const collectionLimits = Object.fromEntries(['maxMessages', 'maxAttachments', 'maxTextChars', 'maxAttachmentMiB']
+        .map(key => [key, element('collection-' + key).valueAsNumber]));
+      button.disabled = true;
+      status.textContent = '正在保存…';
+      try {
+        await tool('wecom.settings.update', { set: { collectionLimits } });
+        status.textContent = '材料收集设置已保存，后续消息立即生效，已收材料保留。';
+      } catch (error) { status.textContent = error.message; }
+      finally { button.disabled = false; }
+    });
+
     element('access-form').addEventListener('submit', async event => {
       event.preventDefault();
       const button = element('access-save');
@@ -322,6 +352,7 @@
             loadSettings().catch(error => {
               element('model-status').textContent = error.message;
               element('execution-status').textContent = error.message;
+              element('collection-status').textContent = error.message;
               element('preferences-status').textContent = error.message;
               element('access-status').textContent = error.message;
             }),

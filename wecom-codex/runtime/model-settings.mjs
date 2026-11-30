@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { directory, prepareDirectory, readJson, saveJson } from './local.mjs';
+import { defaultCollectionLimits, validateCollectionLimits } from './collection.mjs';
 
 export const defaultModelSettings = Object.freeze({ model: 'gpt-6.2-sol', reasoningEffort: 'high' });
 export const efforts = Object.freeze(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
@@ -25,7 +26,7 @@ export const messageModes = Object.freeze({
   steer: '运行中补充',
 });
 const defaultPreferences = { persona: { style: 'default', instructions: '' }, localNotices: true,
-  taskTimeoutMinutes: 0, messageMode: 'immediate' };
+  taskTimeoutMinutes: 0, messageMode: 'immediate', collectionLimits: defaultCollectionLimits };
 
 function validatePreferences(values) {
   const { persona, localNotices, taskTimeoutMinutes = 0, messageMode = 'immediate' } = values;
@@ -42,7 +43,8 @@ function validatePreferences(values) {
   if (typeof messageMode !== 'string' || !Object.hasOwn(messageModes, messageMode)) {
     throw new Error('请选择有效的消息处理方式。');
   }
-  return { persona: { style: persona.style, instructions }, localNotices, taskTimeoutMinutes, messageMode };
+  return { persona: { style: persona.style, instructions }, localNotices, taskTimeoutMinutes, messageMode,
+    collectionLimits: validateCollectionLimits(values.collectionLimits) };
 }
 
 export async function readPreferences() {
@@ -51,7 +53,12 @@ export async function readPreferences() {
 }
 
 export async function updatePreferences(changes) {
-  const values = validatePreferences({ ...await readPreferences(), ...changes });
+  const current = await readPreferences();
+  if (Object.hasOwn(changes, 'collectionLimits')) {
+    validateCollectionLimits(changes.collectionLimits);
+    changes = { ...changes, collectionLimits: { ...current.collectionLimits, ...changes.collectionLimits } };
+  }
+  const values = validatePreferences({ ...current, ...changes });
   await prepareDirectory();
   await saveJson(preferencesFile, values);
   return values;

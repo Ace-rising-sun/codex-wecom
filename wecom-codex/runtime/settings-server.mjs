@@ -4,10 +4,11 @@ import { createInterface } from 'node:readline';
 import { configureBot, readBotSettings } from './bot-settings.mjs';
 import { checkCliAuthorization, cliStatus } from './cli.mjs';
 import { listHistory, openHistoryThread } from './history.mjs';
+import { collectionFields } from './collection.mjs';
 import { efforts, maxTaskTimeoutMinutes, memberAccessModes, messageModes, personaLimit, personaStyles, readMemberAccess, readModelSettings,
   readPreferences, updateMemberAccess, updateModelSettings, updatePreferences } from './model-settings.mjs';
 
-const serverInfo = { name: 'wecom-settings', version: '0.9.0' };
+const serverInfo = { name: 'wecom-settings', version: '0.10.0' };
 const resourceUri = 'ui://wecom-codex/settings';
 const resource = { uri: resourceUri, name: '企微 Codex 设置', mimeType: 'text/html;profile=mcp-app' };
 const historyUri = 'ui://wecom-codex/history';
@@ -30,6 +31,7 @@ const fields = {
   messageMode: { type: 'string', title: '消息处理方式',
     oneOf: Object.entries(messageModes).map(([value, title]) => ({ const: value, title })) },
   taskTimeoutMinutes: { type: 'integer', title: '执行时限（分钟）', minimum: 0, maximum: maxTaskTimeoutMinutes },
+  collectionLimits: { ...object(collectionFields), title: '材料收集' },
 };
 const appOnly = { ui: { visibility: ['app'] } };
 const tools = [
@@ -159,6 +161,9 @@ async function callTool(name, args) {
         if (Object.hasOwn(changes, 'memberAccess')) {
           if (keys.length !== 1) throw new Error('请单独保存使用权限。');
           await updateMemberAccess(changes.memberAccess);
+        } else if (Object.hasOwn(changes, 'collectionLimits')) {
+          if (keys.length !== 1) throw new Error('请单独保存材料收集设置。');
+          await updatePreferences(changes);
         } else if (keys.some(key => key === 'taskTimeoutMinutes' || key === 'messageMode')) {
           if (keys.some(key => key !== 'taskTimeoutMinutes' && key !== 'messageMode')) {
             throw new Error('请单独保存任务执行设置。');

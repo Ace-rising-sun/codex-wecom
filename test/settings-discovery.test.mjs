@@ -49,7 +49,7 @@ test('the settings server supports modern discovery and legacy initialization', 
   const resource = replies.find(reply => reply.id === 4).result.contents[0];
   assert.equal(resource.uri, launcher._meta.ui.resourceUri);
   assert.equal(resource.uri, launcher._meta['openai/outputTemplate']);
-  for (const form of ['model-form', 'execution-form', 'preferences-form', 'access-form', 'bot-form']) {
+  for (const form of ['model-form', 'execution-form', 'collection-form', 'preferences-form', 'access-form', 'bot-form']) {
     assert.ok(resource.text.includes(`id="${form}"`));
   }
   const historyResource = replies.find(reply => reply.id === 6).result.contents[0];
@@ -117,4 +117,20 @@ test('desktop settings save access, models, reply style and local notices', asyn
   const migrated = call('wecom.settings.read').structuredContent.values;
   assert.equal(migrated.messageMode, 'immediate');
   assert.equal(migrated.taskTimeoutMinutes, 15);
+  const limits = { maxMessages: 0, maxAttachments: 0, maxTextChars: 100000, maxAttachmentMiB: 100 };
+  assert.deepEqual(initial.values.collectionLimits, limits);
+  assert.deepEqual(migrated.collectionLimits, limits);
+  const configured = { maxMessages: 80, maxAttachments: 30, maxTextChars: 200000, maxAttachmentMiB: 200 };
+  const saved = call('wecom.settings.update', { set: { collectionLimits: configured } });
+  assert.deepEqual(saved.structuredContent.values.collectionLimits, configured);
+  assert.equal(saved.structuredContent.values.persona.style, persona.style);
+  assert.deepEqual(call('wecom.settings.read').structuredContent.values.collectionLimits, configured);
+  const partial = call('wecom.settings.update', { set: { collectionLimits: { maxMessages: 90 } } });
+  assert.deepEqual(partial.structuredContent.values.collectionLimits, { ...configured, maxMessages: 90 });
+  call('wecom.settings.update', { set: { collectionLimits: configured } });
+  for (const invalid of [null, [], { maxMessages: -1 }, { maxAttachments: 1.5 }, { maxTextChars: 0 },
+    { maxAttachmentMiB: 0 }, { maxMessages: '12' }, { maxMessages: Number.MAX_SAFE_INTEGER + 1 }, { unknown: 5 }]) {
+    assert.equal(call('wecom.settings.update', { set: { collectionLimits: invalid } }).isError, true);
+    assert.deepEqual(call('wecom.settings.read').structuredContent.values.collectionLimits, configured);
+  }
 });
