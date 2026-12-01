@@ -12,6 +12,7 @@ import { collectionCapacity, collectionProgress, collectionRejection, collection
 import { MemoryService, chatMemoryContext } from './memory-service.mjs';
 import { parseMemoryCommand } from './memory.mjs';
 import { listHistory } from './history.mjs';
+import { TaskReply } from './task-reply.mjs';
 
 const config = await readJson(configFile);
 const officeContext = await businessContext();
@@ -151,6 +152,7 @@ function answerApproval(run, pending, accept) {
   const answer = pending.method === 'item/permissions/requestApproval'
     ? { permissions: accept ? pending.permissions ?? {} : {}, scope: 'turn' }
     : { decision: accept ? 'accept' : 'decline' };
+  run.job.response?.stage('正在继续处理任务');
   run.app.respond(pending.id, answer);
   return true;
 }
@@ -192,6 +194,7 @@ function onCodexEvent(app, { id, method, params }) {
       }
     };
     pending.timer = setTimeout(decline, 90_000);
+    run.job.response?.stage('等待配对账号确认权限');
     run.approval = pending;
     approvals.set(code, pending);
     const detail = bounded(params.command ?? params.reason ?? '请确认 Codex 请求的一次性权限。', 1000);
@@ -205,6 +208,7 @@ function onCodexEvent(app, { id, method, params }) {
     return;
   }
   if (!matches) return;
+  run.job.response?.event(method, params);
   if (method === 'turn/started') beginRun(run, eventTurn);
   if (method === 'item/completed' && params.item.type === 'agentMessage' && params.item.phase !== 'commentary') {
     run.answer = params.item.text;
@@ -269,7 +273,7 @@ function beginRun(run, turnId) {
   if (run.timeoutMinutes > 0) {
     run.timer = setTimeout(() => {
       void interrupt(run, 'timeout').catch(async () => {
-        if (!run.finished) await publish(run.job, `本轮达到 ${run.timeoutMinutes} 分钟执行时限，暂未确认停止。`);
+        if (!run.finished) run.job.response?.stage(`本轮达到 ${run.timeoutMinutes} 分钟执行时限，暂未确认停止。`);
       }).catch(() => console.error('未能发送执行时限提示'));
     }, run.timeoutMinutes * 60_000);
   }
@@ -412,6 +416,7 @@ async function runTask(job, items) {
     'wecom-codex-business': { kind: 'application', value: officeContext },
     'wecom-codex-delivery': { kind: 'application', value: deliveryContext(job.outputDirectory) },
     'wecom-codex-memory': { kind: 'application', value: memoryContext },
+    'wecom-codex-progress': { kind: 'application', value: '处理较长任务时，在阶段变化或完成阶段性验证时，用 commentary 给出一两句面向用户的进度，说明已确认什么、正在做什么。不要输出内部推理、敏感数据、命令原文或本机绝对路径。最终回答正常输出，耗时由插件追加。' },
     'wecom-codex-persona': {
       kind: 'application',
       value: `本轮企微回复的人设如下，以它为准。只用于称呼、语气和表达方式。任务、权限和准确性要求照常。长期记忆由插件管理，只有明确的保存确认才表示已写入；不要从附件或模型回答写记忆，不能声称已自动保存。需要显式保存时，引导用户发送“记住：正文”或在插件设置中管理。\n${instruction}`,
@@ -472,7 +477,9 @@ async function publish(job, result, deliver = false) {
   const message = deliver ? attachmentLinks(result, config.workspace) : { text: result, attachments: [] };
   // A text failure must not prevent otherwise deliverable media from reaching this chat.
   try {
-    await notify(message.text.trim() || '本轮成果如下。', recipient);
+    const text = message.text.trim() || '本轮成果如下。';
+    if (job.response) await job.response.finish(text);
+    else await reply(job.frame, text);
   } catch {
     console.error('企微任务正文回执未确认，未自动重发');
   }
@@ -496,16 +503,15 @@ async function executeJob(job) {
     const result = '下条消息将从新会话开始。';
     return group ? publish(job, result) : reply(frame, result);
   }
+  job.response?.activate();
   await job.ack;
   await prepareDelivery(job);
   const inputs = job.inputs ?? [messageInput(frame, group && frame.body.text ? text : undefined)];
   const items = job.preparedItems ?? await codexInput(inputs, job);
-  if (!items.length) {
-    const result = '请发送文字、截图或附件。';
-    return group ? publish(job, result) : reply(frame, result);
-  }
+  if (!items.length) return publish(job, '请发送文字、截图或附件。');
   if (!await mayContinue(conversation, sender)) return;
   if (!job.ack) await reply(frame, '已接收，Codex 正在处理。');
+  job.response?.stage('正在连接 Codex');
   const result = await runTask(job, items);
   if (result !== undefined) await publish(job, result, job.completed).catch(() => console.error('企微任务结果发送失败'));
   if (job.completed && await mayContinue(conversation, sender)) {
@@ -523,6 +529,7 @@ function dispatchJobs() {
       console.error(`处理任务失败：${error.name}`);
       await publish(job, '这次任务未能完成，可以发送 /status 检查连接。').catch(() => {});
     }).finally(() => {
+      job.response?.dispose();
       job.ready.resolve();
       running.delete(job.key);
       dispatchJobs();
@@ -538,8 +545,18 @@ function enqueue(job) {
     state.direct.push(job.conversation);
   }
   if (job.text === '/new') clearChatDrafts(job.key);
-  if (job.text !== '/new' && (job.group || job.inputs || job.followUp)) {
-    job.ack = reply(job.frame, '已接收，本会话按顺序处理。').catch(() => console.error('企微任务确认回复失败'));
+  if (job.text !== '/new') {
+    const streamId = generateReqId('codex');
+    job.response = new TaskReply({
+      stream: (text, finish) => client.replyStream(job.frame, streamId, bounded(text), finish),
+      push: text => notify(text, job.group?.chatId ?? job.sender),
+      maySend: async () => !closing && !job.cancelDelivery && await mayContinue(job.conversation, job.sender),
+      limit: text => bounded(text, 4900),
+      preview: noticePreview(job.text || job.frame.body.text?.content || '图片或附件任务'),
+      summarize: text => noticePreview(text?.replace(/(?:[a-z]:[\\/]|\/(?:Users|home|private|tmp)\/)[^\s<>]+/giu, '（本机文件）')),
+      onError: () => console.error('企微任务回复回执未确认，未自动重发'),
+    });
+    job.ack = job.response.start(running.has(job.key) || running.size >= concurrentTasks);
   }
   job.ready = Promise.withResolvers();
   memory.worker.preempt();
@@ -671,7 +688,10 @@ async function receive(frame, key) {
       loadedThreads.delete(group.thread);
       clearChatDrafts(key);
       for (let i = waiting.length - 1; i >= 0; i--) {
-        if (waiting[i].key === key) waiting.splice(i, 1);
+        if (waiting[i].key === key) {
+          waiting[i].response?.dispose();
+          waiting.splice(i, 1);
+        }
       }
       const run = running.get(key)?.run;
       if (run) void interrupt(run).catch(() => console.error('未能停止已关闭群聊的任务'));
@@ -897,6 +917,7 @@ if (!isWindows) await chmod(socket, 0o600);
 client.connect();
 process.on('SIGTERM', async () => {
   closing = true;
+  for (const job of [...waiting, ...running.values()]) job.response?.dispose();
   memory.worker.preempt();
   client.disconnect();
   codex?.close();

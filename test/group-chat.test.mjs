@@ -12,6 +12,9 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { memberAccessModes } from '../wecom-codex/runtime/model-settings.mjs';
 
+const isDelivery = event => event.type === 'message' || (event.type === 'reply' && event.finish && event.text.includes('\n\n⏱ 耗时：'));
+const answer = event => event.text?.split('\n\n⏱ 耗时：')[0];
+
 const sdk = `
   import { EventEmitter } from 'node:events';
   import { createInterface } from 'node:readline';
@@ -25,8 +28,8 @@ const sdk = `
       record({ type: 'ready' });
     }
     disconnect() {}
-    async replyStream(frame, _id, text) {
-      record({ type: 'reply', id: frame.body.msgid, text });
+    async replyStream(frame, streamId, text, finish) {
+      record({ type: 'reply', id: frame.body.msgid, streamId, finish, to: frame.body.chatid ?? frame.body.from.userid, text });
     }
     async sendMessage(to, body) {
       record({ type: 'message', to, text: body.markdown.content });
@@ -192,9 +195,9 @@ test('enabled groups keep their own Codex threads, memory and delivery', { timeo
   }
   async function result(id, content, expected, group, sender = 'paired') {
     send(id, content, group, sender);
-    const event = await waitFor(item => item.type === 'message' && item.text.endsWith(` ${expected}`));
+    const event = await waitFor(item => isDelivery(item) && answer(item).endsWith(` ${expected}`));
     assert.equal(event.to, group ?? sender);
-    return event.text.slice(0, -expected.length - 1);
+    return answer(event).slice(0, -expected.length - 1);
   }
   const setAccess = mode => writeFile(join(dataDir, 'member-access.json'), JSON.stringify(mode));
   const setPreferences = (persona, localNotices, taskTimeoutMinutes = 0, messageMode, collectionLimits) =>
@@ -262,7 +265,7 @@ test('enabled groups keep their own Codex threads, memory and delivery', { timeo
     assert.notEqual(threadA, threadB);
     assert.equal(await result('a-next', '@机器人 继续群 A', '继续群 A', 'group-a'), threadA);
     send('reset-a', '@机器人 /new', 'group-a');
-    await waitFor(event => event.type === 'message' && event.to === 'group-a' && event.text.includes('新会话'));
+    await waitFor(event => event.type === 'reply' && event.id === 'reset-a' && event.text.includes('新会话'));
     assert.notEqual(await result('a-reset', '@机器人 重开群 A', '重开群 A', 'group-a'), threadA);
     assert.equal(await result('b-next', '@机器人 继续群 B', '继续群 B', 'group-b'), threadB);
     assert.match(await command('approve-in-group', '@机器人 /approve 123456', 'group-a'), /私聊/);
@@ -274,8 +277,14 @@ test('enabled groups keep their own Codex threads, memory and delivery', { timeo
     send('media-private', 'deliver-private');
     send('media-group', '@机器人 deliver-group', 'group-b');
     for (const [name, recipient] of [['deliver-private', 'paired'], ['deliver-group', 'group-b']]) {
-      const text = await waitFor(event => event.type === 'message' && event.to === recipient && event.text.includes(name + '.txt'));
+      const text = await waitFor(event => isDelivery(event) && event.to === recipient && answer(event).includes(name + '.txt'));
       assert.ok(!text.text.includes(home));
+      assert.match(text.text, /⏱ 耗时：/u);
+      assert.equal(text.type, 'reply');
+      assert.equal(text.id, name === 'deliver-private' ? 'media-private' : 'media-group');
+      const stream = events.filter(event => event.type === 'reply' && event.id === text.id);
+      assert.ok(stream.some(event => event.finish === false));
+      assert.ok(stream.every(event => event.streamId === text.streamId));
       for (const [extension, kind] of [['png', 'image'], ['txt', 'file']]) {
         await waitFor(event => event.type === 'media' && event.to === recipient && event.kind === kind && event.media === name + '.' + extension);
       }
@@ -322,7 +331,7 @@ test('enabled groups keep their own Codex threads, memory and delivery', { timeo
     assert.match(await command('edit-during-task', '/memory update M0001 OWNER_UPDATED'), /已更新/u);
     assert.match(await command('used-during-task', '/memory used'), /OWNER_PRIVATE_ONLY/u);
     await release('hold-memory-freeze');
-    await waitFor(event => event.type === 'message' && event.text?.endsWith('hold-memory-freeze'));
+    await waitFor(event => isDelivery(event) && answer(event)?.endsWith('hold-memory-freeze'));
     await result('updated-memory', '更新后新一轮', '更新后新一轮');
     assert.match(await readMemoryContext(), /OWNER_UPDATED/u);
     assert.match(await command('forget-owner', '/forget M0001'), /已删除/u);
@@ -355,55 +364,55 @@ test('enabled groups keep their own Codex threads, memory and delivery', { timeo
     await waitFor(event => event.type === 'media' && event.to === 'paired' && event.media === 'wecom-memory.json');
 
     // An independent chat starts immediately. The same chat and the third chat remain queued.
-    assert.match(await command('parallel-private', 'hold-private'), /正在处理/);
+    assert.match(await command('parallel-private', 'hold-private'), /正在准备任务/);
     assert.equal(await waitStarted('hold-private'), 'existing-private');
-    assert.match(await command('parallel-group', '@机器人 hold-group', 'group-b'), /按顺序处理/);
+    assert.match(await command('parallel-group', '@机器人 hold-group', 'group-b'), /正在准备任务|等待本会话前序任务/);
     assert.equal(await waitStarted('hold-group'), threadB);
-    assert.match(await command('same-group-next', '@机器人 同群下一条', 'group-b'), /按顺序处理/);
+    assert.match(await command('same-group-next', '@机器人 同群下一条', 'group-b'), /正在准备任务|等待本会话前序任务/);
     send('third-chat', '第三个会话', undefined, 'second');
     assert.match(await command('third-chat-status', '/status', undefined, 'second'), /空闲，等待任务 1 个/);
     assert.ok(events.every(event => !event.text?.endsWith('同群下一条') && !event.text?.endsWith('第三个会话')));
     assert.match(await command('group-stop', '@机器人 /stop', 'group-b'), /已请求停止/);
-    await waitFor(event => event.type === 'message' && event.to === 'group-b' && event.text === '任务已停止。');
-    await waitFor(event => event.type === 'message' && event.to === 'group-b' && event.text.endsWith('同群下一条'));
-    await waitFor(event => event.type === 'message' && event.to === 'second' && event.text.endsWith('第三个会话'));
+    await waitFor(event => isDelivery(event) && event.to === 'group-b' && answer(event) === '任务已停止。');
+    await waitFor(event => isDelivery(event) && event.to === 'group-b' && answer(event).endsWith('同群下一条'));
+    await waitFor(event => isDelivery(event) && event.to === 'second' && answer(event).endsWith('第三个会话'));
     assert.match(await command('private-still-running', '/status'), /本会话正在运行/);
     await release('hold-private');
-    await waitFor(event => event.type === 'message' && event.to === 'paired' && event.text.endsWith('hold-private'));
+    await waitFor(event => isDelivery(event) && event.to === 'paired' && answer(event).endsWith('hold-private'));
 
     // Approval codes stay bound to their own turns even when both are waiting for approval.
     send('private-approval', 'approve-private');
     send('group-approval', '@机器人 approve-group', 'group-b');
     const codeFor = async name => {
-      const event = await waitFor(item => item.type === 'message' && item.to === 'paired' &&
+      const event = await waitFor(item => isDelivery(item) && item.to === 'paired' &&
         item.text.includes('等待批准') && item.text.includes(name));
       return event.text.match(/\/approve (\d{6})/u)[1];
     };
     const [privateCode, groupCode] = await Promise.all([codeFor('approve-private'), codeFor('approve-group')]);
     assert.notEqual(privateCode, groupCode);
     assert.match(await command('decline-group', '/reject ' + groupCode), /已记录/);
-    await waitFor(event => event.type === 'message' && event.to === 'group-b' && event.text === 'decline approve-group');
+    await waitFor(event => isDelivery(event) && event.to === 'group-b' && answer(event) === 'decline approve-group');
     assert.match(await command('approve-private', '/approve ' + privateCode), /已记录/);
-    await waitFor(event => event.type === 'message' && event.to === 'paired' && event.text === 'accept approve-private');
+    await waitFor(event => isDelivery(event) && event.to === 'paired' && answer(event) === 'accept approve-private');
 
     // Only future turns use a new limit; a timed-out group leaves the unlimited private turn running.
     const ordinary = { style: 'default', instructions: '' };
-    assert.match(await command('no-limit', 'hold-unlimited'), /正在处理/);
+    assert.match(await command('no-limit', 'hold-unlimited'), /正在准备任务/);
     await waitStarted('hold-unlimited');
     await setPreferences(ordinary, true, 1);
     send('limited', '@机器人 hold-limited', 'group-b');
     await waitStarted('hold-limited');
-    await waitFor(event => event.type === 'message' && event.to === 'group-b' &&
-      event.text === '本轮达到设置的 1 分钟执行时限，已停止。');
+    await waitFor(event => isDelivery(event) && event.to === 'group-b' &&
+      answer(event) === '本轮达到设置的 1 分钟执行时限，已停止。');
     assert.match(await command('unlimited-still-running', '/status'), /本会话正在运行/);
     await release('hold-unlimited');
-    await waitFor(event => event.type === 'message' && event.to === 'paired' && event.text.endsWith('hold-unlimited'));
+    await waitFor(event => isDelivery(event) && event.to === 'paired' && answer(event).endsWith('hold-unlimited'));
     await setPreferences(ordinary, true);
 
-    assert.match(await command('occupy-private', 'hold-revoke-owner'), /正在处理/);
-    assert.match(await command('occupy-second', 'hold-revoke-second', undefined, 'second'), /正在处理/);
+    assert.match(await command('occupy-private', 'hold-revoke-owner'), /正在准备任务/);
+    assert.match(await command('occupy-second', 'hold-revoke-second', undefined, 'second'), /正在准备任务/);
     await Promise.all([waitStarted('hold-revoke-owner'), waitStarted('hold-revoke-second')]);
-    assert.match(await command('queued-guest', '@机器人 排队时被收回权限', 'group-b', 'other'), /按顺序处理/);
+    assert.match(await command('queued-guest', '@机器人 排队时被收回权限', 'group-b', 'other'), /正在准备任务|等待本会话前序任务/);
     await setAccess(memberAccessModes.owner);
     await Promise.all([release('hold-revoke-owner'), release('hold-revoke-second')]);
     send('unauthorized-revoked-group', '@机器人 权限收回后群聊', 'group-b', 'other');
@@ -426,9 +435,9 @@ test('enabled groups keep their own Codex threads, memory and delivery', { timeo
     assert.match(imageReply.text, /已收集 2 条/);
     assert.equal(events.filter(event => event.type === 'download' && event.url === 'image-fixture').length, 1);
     assert.match(await command('collect-status', '/status'), /空闲，等待任务 0 个。你有 2 条/);
-    assert.ok(events.every(event => event.type !== 'message' || !event.text.includes('执行记录中有重复节点')));
-    assert.match(await command('collect-submit', '/analyze 判断是否重复执行'), /按顺序处理/);
-    await waitFor(event => event.type === 'message' && event.to === 'paired' && event.text.includes('判断是否重复执行'));
+    assert.ok(events.every(event => !isDelivery(event) || !answer(event).includes('执行记录中有重复节点')));
+    assert.match(await command('collect-submit', '/analyze 判断是否重复执行'), /正在准备任务|等待本会话前序任务/);
+    await waitFor(event => isDelivery(event) && event.to === 'paired' && answer(event).includes('判断是否重复执行'));
     const batch = JSON.parse(await readFile(join(home, 'last-turn-input.json'), 'utf8'));
     assert.equal(batch.length, 3);
     assert.match(batch[0].text, /^判断是否重复执行/);
@@ -446,8 +455,8 @@ test('enabled groups keep their own Codex threads, memory and delivery', { timeo
       assert.match((await waitFor(event => event.type === 'reply' && event.id === 'five-files-' + i)).text,
         new RegExp('已收集 ' + (14 + i) + ' 条'));
     }
-    assert.match(await command('long-submit', '/analyze 长材料提交'), /按顺序处理/u);
-    await waitFor(event => event.type === 'message' && event.text?.includes('长材料提交'));
+    assert.match(await command('long-submit', '/analyze 长材料提交'), /正在准备任务|等待本会话前序任务/u);
+    await waitFor(event => isDelivery(event) && answer(event)?.includes('长材料提交'));
     const longBatch = JSON.parse(await readFile(join(home, 'last-turn-input.json')));
     assert.equal(longBatch.length, 20);
 
@@ -472,7 +481,7 @@ test('enabled groups keep their own Codex threads, memory and delivery', { timeo
     // Lowering a limit keeps previously accepted material submit-able.
     await setPreferences(ordinary, true, 0, undefined, { ...small, maxTextChars: 5 });
     await command('text-lower-submit', '/analyze 已收材料仍可提交');
-    await waitFor(event => event.type === 'message' && event.text?.includes('已收材料仍可提交'));
+    await waitFor(event => isDelivery(event) && answer(event)?.includes('已收材料仍可提交'));
 
     await setPreferences(ordinary, true, 0, undefined, small);
     const filesBeforeBatch = await readdir(join(dataDir, 'attachments'));
@@ -516,7 +525,7 @@ test('enabled groups keep their own Codex threads, memory and delivery', { timeo
     assert.match(await command('owner-draft-discard', '@机器人 /discard', 'group-b'), /已清空/);
 
     await setPreferences(ordinary, true, 0, 'steer');
-    assert.match(await command('steer-active', '@机器人 hold-steer-group', 'group-b'), /按顺序处理/);
+    assert.match(await command('steer-active', '@机器人 hold-steer-group', 'group-b'), /正在准备任务|等待本会话前序任务/);
     assert.match(await command('steer-text', '@机器人 先看登录模块', 'group-b'), /已补充到/);
     const steerPath = join(home, 'last-steer.json');
     const firstSteer = JSON.parse(await readFile(steerPath, 'utf8'));
@@ -532,33 +541,33 @@ test('enabled groups keep their own Codex threads, memory and delivery', { timeo
     assert.equal(await readFile(secondSteer.input[0].path, 'utf8'), 'steer-image-fixture');
     assert.match(await command('steer-rejected', '@机器人 补充被拒绝', 'group-b'), /本轮未接收/);
     assert.match(await command('steer-unknown', '@机器人 补充送达不明', 'group-b'), /暂未确认补充是否送达/);
-    assert.match(await command('steer-after-completion', '@机器人 轮次刚结束', 'group-b'), /按顺序处理/);
-    assert.match(await command('other-queues', '@机器人 别人的任务排队', 'group-b', 'other'), /按顺序处理/);
+    assert.match(await command('steer-after-completion', '@机器人 轮次刚结束', 'group-b'), /正在准备任务|等待本会话前序任务/);
+    assert.match(await command('other-queues', '@机器人 别人的任务排队', 'group-b', 'other'), /正在准备任务|等待本会话前序任务/);
     assert.match(await command('collect-during-steer', '@机器人 /collect', 'group-b'), /已开始收集/);
     assert.match(await command('batch-material', '@机器人 第二轮材料', 'group-b'), /已收集 1 条/);
-    assert.match(await command('batch-submit', '@机器人 /analyze 整批独立执行', 'group-b'), /按顺序处理/);
-    assert.match(await command('steer-after-batch', '@机器人 排在整批后面', 'group-b'), /按顺序处理/);
+    assert.match(await command('batch-submit', '@机器人 /analyze 整批独立执行', 'group-b'), /正在准备任务|等待本会话前序任务/);
+    assert.match(await command('steer-after-batch', '@机器人 排在整批后面', 'group-b'), /正在准备任务|等待本会话前序任务/);
     assert.match(await command('steer-status', '@机器人 /status', 'group-b'), /正在运行，等待任务 4 个/);
     assert.equal(JSON.parse(await readFile(steerPath, 'utf8')).clientUserMessageId, 'steer-image');
     await release('hold-steer-group');
     let previousEvent = -1;
     for (const text of ['hold-steer-group', '轮次刚结束', '别人的任务排队', '整批独立执行', '排在整批后面']) {
-      const event = await waitFor(entry => entry.type === 'message' && entry.to === 'group-b' && entry.text.includes(text));
+      const event = await waitFor(entry => isDelivery(entry) && entry.to === 'group-b' && answer(entry).includes(text));
       assert.ok(events.indexOf(event) > previousEvent);
       previousEvent = events.indexOf(event);
     }
     await waitFor(event => event.type === 'media' && event.to === 'group-b' && event.media === '整批独立执行.txt');
-    assert.ok(events.every(event => event.type !== 'message' || !/补充被拒绝|补充送达不明/u.test(event.text)));
+    assert.ok(events.every(event => !isDelivery(event) || !/补充被拒绝|补充送达不明/u.test(answer(event))));
     await setAccess(memberAccessModes.owner);
 
     // Steering completion delivers the same turn's results; stopping does not publish unfinished outputs.
-    assert.match(await command('deliver-steer-start', 'hold-deliver-steer'), /正在处理/u);
+    assert.match(await command('deliver-steer-start', 'hold-deliver-steer'), /正在准备任务/u);
     assert.match(await command('deliver-steer-note', '补充报告内容'), /已补充到/u);
     await release('hold-deliver-steer');
     await waitFor(event => event.type === 'media' && event.to === 'paired' && event.media === 'hold-deliver-steer.txt');
-    assert.match(await command('deliver-stop-start', 'hold-deliver-stop'), /正在处理/u);
+    assert.match(await command('deliver-stop-start', 'hold-deliver-stop'), /正在准备任务/u);
     assert.match(await command('deliver-stop', '/stop'), /已请求停止/u);
-    await waitFor(event => event.type === 'message' && event.to === 'paired' && event.text === '任务已停止。');
+    await waitFor(event => isDelivery(event) && event.to === 'paired' && answer(event) === '任务已停止。');
     assert.ok(!events.some(event => event.type === 'media' && event.media.startsWith('hold-deliver-stop')));
 
     const persona = { style: 'custom', instructions: '称呼我为搭档' };
@@ -570,7 +579,7 @@ test('enabled groups keep their own Codex threads, memory and delivery', { timeo
     assert.match(context.value, /称呼我为搭档/);
     await setPreferences({ style: 'default', instructions: '' }, true);
     assert.deepEqual(await hook('local-one'), { queued: true });
-    const notice = await waitFor(event => event.type === 'message' && event.text.includes('Codex 已回复'));
+    const notice = await waitFor(event => isDelivery(event) && answer(event).includes('Codex 已回复'));
     assert.equal(notice.to, 'paired');
     assert.match(notice.text, /插件设置优化\*\*\n本轮任务　改成通知弹窗 Secret=（已隐藏）\n工作区/u);
     assert.doesNotMatch(notice.text, /另一轮任务|test-only-value|敏感附件详情/);

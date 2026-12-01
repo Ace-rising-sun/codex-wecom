@@ -52,7 +52,7 @@ export class Codex {
     });
 
     this.ready = this.request('initialize', {
-      clientInfo: { name: 'wecom_codex_local', title: 'WeCom Codex Local', version: '0.11.0' },
+      clientInfo: { name: 'wecom_codex_local', title: 'WeCom Codex Local', version: '0.12.0' },
       capabilities: { experimentalApi: true },
     }).then(() => this.#write({ method: 'initialized' }));
   }
