@@ -364,7 +364,7 @@ test('enabled groups keep their own Codex threads, memory and delivery', { timeo
     await waitFor(event => event.type === 'media' && event.to === 'paired' && event.media === 'wecom-memory.json');
 
     // An independent chat starts immediately. The same chat and the third chat remain queued.
-    assert.match(await command('parallel-private', 'hold-private'), /正在准备任务/);
+    assert.match(await command('parallel-private', 'hold-private'), /正在准备任务|等待本会话前序任务/);
     assert.equal(await waitStarted('hold-private'), 'existing-private');
     assert.match(await command('parallel-group', '@机器人 hold-group', 'group-b'), /正在准备任务|等待本会话前序任务/);
     assert.equal(await waitStarted('hold-group'), threadB);
@@ -397,7 +397,7 @@ test('enabled groups keep their own Codex threads, memory and delivery', { timeo
 
     // Only future turns use a new limit; a timed-out group leaves the unlimited private turn running.
     const ordinary = { style: 'default', instructions: '' };
-    assert.match(await command('no-limit', 'hold-unlimited'), /正在准备任务/);
+    assert.match(await command('no-limit', 'hold-unlimited'), /正在准备任务|等待本会话前序任务/);
     await waitStarted('hold-unlimited');
     await setPreferences(ordinary, true, 1);
     send('limited', '@机器人 hold-limited', 'group-b');
@@ -409,8 +409,8 @@ test('enabled groups keep their own Codex threads, memory and delivery', { timeo
     await waitFor(event => isDelivery(event) && event.to === 'paired' && answer(event).endsWith('hold-unlimited'));
     await setPreferences(ordinary, true);
 
-    assert.match(await command('occupy-private', 'hold-revoke-owner'), /正在准备任务/);
-    assert.match(await command('occupy-second', 'hold-revoke-second', undefined, 'second'), /正在准备任务/);
+    assert.match(await command('occupy-private', 'hold-revoke-owner'), /正在准备任务|等待本会话前序任务/);
+    assert.match(await command('occupy-second', 'hold-revoke-second', undefined, 'second'), /正在准备任务|等待本会话前序任务/);
     await Promise.all([waitStarted('hold-revoke-owner'), waitStarted('hold-revoke-second')]);
     assert.match(await command('queued-guest', '@机器人 排队时被收回权限', 'group-b', 'other'), /正在准备任务|等待本会话前序任务/);
     await setAccess(memberAccessModes.owner);
@@ -561,11 +561,13 @@ test('enabled groups keep their own Codex threads, memory and delivery', { timeo
     await setAccess(memberAccessModes.owner);
 
     // Steering completion delivers the same turn's results; stopping does not publish unfinished outputs.
-    assert.match(await command('deliver-steer-start', 'hold-deliver-steer'), /正在准备任务/u);
+    assert.match(await command('deliver-steer-start', 'hold-deliver-steer'), /正在准备任务|等待本会话前序任务/u);
+    await waitStarted('hold-deliver-steer');
     assert.match(await command('deliver-steer-note', '补充报告内容'), /已补充到/u);
     await release('hold-deliver-steer');
     await waitFor(event => event.type === 'media' && event.to === 'paired' && event.media === 'hold-deliver-steer.txt');
-    assert.match(await command('deliver-stop-start', 'hold-deliver-stop'), /正在准备任务/u);
+    assert.match(await command('deliver-stop-start', 'hold-deliver-stop'), /正在准备任务|等待本会话前序任务/u);
+    await waitStarted('hold-deliver-stop');
     assert.match(await command('deliver-stop', '/stop'), /已请求停止/u);
     await waitFor(event => isDelivery(event) && event.to === 'paired' && answer(event) === '任务已停止。');
     assert.ok(!events.some(event => event.type === 'media' && event.media.startsWith('hold-deliver-stop')));
