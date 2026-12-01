@@ -18,7 +18,8 @@ test('authorization checks persist CLI outcomes and schedule only one daily prob
     import assert from 'node:assert/strict';
     import childProcess from 'node:child_process';
     import { syncBuiltinESMExports } from 'node:module';
-    import { writeFile, readFile, utimes } from 'node:fs/promises';
+    import fileSystem from 'node:fs/promises';
+    import { writeFile, readFile, readdir, utimes } from 'node:fs/promises';
     import { join } from 'node:path';
     const parent = process.platform === 'win32' ? process.env.LOCALAPPDATA : join(process.env.HOME, 'Library', 'Application Support');
     const data = join(parent, 'WeCom Codex');
@@ -83,6 +84,44 @@ test('authorization checks persist CLI outcomes and schedule only one daily prob
     refreshFailure=undefined;
     assert.equal((await checkCliAuthorization({force:true})).state,'available');
     assert.equal((await cliStatus()).authorized,true);
+    const keyFile=join(data,'cli-account','.encryption_key');
+    for (const corrupt of ['credentials','key']) {
+      const invalid=Buffer.from(corrupt==='key'?'invalid key':'broken credential');
+      const damaged=corrupt==='key'?keyFile:account;
+      await writeFile(damaged,invalid);
+      const originalKey=await readFile(keyFile);
+      const originalCredentials=await readFile(account);
+      const oldFiles=new Set(await readdir(join(data,'cli-account')));
+      assert.equal((await cliStatus()).authorized,false);
+      refreshFailure={errcode:853006};
+      assert.equal((await checkCliAuthorization({force:true})).state,'permission_required');
+      assert.ok((await readFile(keyFile)).equals(originalKey));
+      assert.ok((await readFile(account)).equals(originalCredentials));
+      assert.deepEqual(new Set(await readdir(join(data,'cli-account'))),oldFiles);
+      refreshFailure=undefined;
+      assert.equal((await checkCliAuthorization({force:true})).state,'available');
+      assert.equal((await cliStatus()).authorized,true);
+      const backups=(await readdir(join(data,'cli-account'))).filter(name=>!oldFiles.has(name));
+      assert.equal(backups.length,2);
+      assert.ok(backups.some(name=>name.startsWith('.encryption_key.invalid-')));
+      assert.ok(backups.some(name=>name.startsWith('credentials.enc.invalid-')));
+      const keyBackup=backups.find(name=>name.startsWith('.encryption_key.invalid-'));
+      const credentialBackup=backups.find(name=>name.startsWith('credentials.enc.invalid-'));
+      assert.ok((await readFile(join(data,'cli-account',keyBackup))).equals(originalKey));
+      assert.ok((await readFile(join(data,'cli-account',credentialBackup))).equals(originalCredentials));
+    }
+    const realRead=fileSystem.readFile;
+    const protectedBytes=await readFile(account);
+    const beforeDenied=refreshCalls;
+    fileSystem.readFile=async (path,...args)=> {
+      if(path===keyFile) throw Object.assign(new Error('fixture access denied'),{code:'EACCES'});
+      return realRead(path,...args);
+    };
+    syncBuiltinESMExports();
+    assert.equal((await checkCliAuthorization({force:true})).state,'check_failed');
+    assert.equal(refreshCalls,beforeDenied);
+    fileSystem.readFile=realRead;syncBuiltinESMExports();
+    assert.ok((await readFile(account)).equals(protectedBytes));
     await writeFile(config,'{}');
     const last=calls;
     assert.equal((await checkCliAuthorization({force:true})).state,'unconfigured');

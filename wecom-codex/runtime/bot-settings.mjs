@@ -2,7 +2,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { realpath, rm, stat } from 'node:fs/promises';
 import { setTimeout as pause } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { configFile, control, readJson, saveJson } from './local.mjs';
+import { assertRestartable, configFile, control, readBridgeStatus, readJson, saveJson, stateFile } from './local.mjs';
 
 const manager = fileURLToPath(new URL('manage.mjs', import.meta.url));
 const run = action => execFileSync(process.execPath, [manager, action], { stdio: 'pipe' });
@@ -14,7 +14,7 @@ export async function readBotSettings() {
 
 async function waitFor(matches) {
   for (let attempt = 0; attempt < 50; attempt++) {
-    const status = await control('/status').catch(() => undefined);
+    const status = await readBridgeStatus();
     if (matches(status)) return status;
     await pause(300);
   }
@@ -39,8 +39,10 @@ export async function configureBot({ botId, secret, workspace }) {
   const cwd = await realpath(workspace).catch(() => undefined);
   if (!cwd || !(await stat(cwd)).isDirectory()) throw new Error('请选择存在的本机工作目录。');
 
-  const initial = await control('/status').catch(() => undefined);
-  if (initial?.active || initial?.waiting > 0) throw new Error('企微还有任务在运行，结束后再保存连接配置。');
+  const initial = await readBridgeStatus();
+  assertRestartable(initial, '企微还有任务在运行，结束后再保存连接配置。');
+  let previousState = await readJson(stateFile, null);
+  const restoreState = () => previousState === null ? rm(stateFile, { force: true }) : saveJson(stateFile, previousState);
   let status;
   if (!previous) {
     try {
@@ -48,13 +50,16 @@ export async function configureBot({ botId, secret, workspace }) {
       status = await waitFor(candidate => candidate?.connected);
     } catch (error) {
       run('stop');
+      await waitFor(candidate => candidate === undefined);
       await rm(configFile, { force: true });
+      await restoreState();
       throw error;
     }
   } else {
     run('stop');
     try {
       await waitFor(status => status === undefined);
+      previousState = await readJson(stateFile, null);
       await saveJson(configFile, { ...previous, botId, secret: nextSecret, workspace: cwd });
       run('start');
       status = await waitFor(candidate => candidate?.connected);
@@ -63,6 +68,7 @@ export async function configureBot({ botId, secret, workspace }) {
         run('stop');
         await waitFor(status => status === undefined);
         await saveJson(configFile, previous);
+        await restoreState();
         if (initial) {
           run('start');
           if (initial.connected) await waitFor(status => status?.connected);

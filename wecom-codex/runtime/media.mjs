@@ -55,6 +55,20 @@ function displayName(value) {
   return value.replace(/[\r\n\u0000-\u001f\u007f<>@]/gu, '_').replace(/[\\*_`\[\]]/gu, '\\$&').slice(0, 120) || '附件';
 }
 
+function linkEnd(text, start) {
+  let depth = 1, angle = false;
+  let targetStart = start;
+  while (targetStart < text.length && /\s/u.test(text[targetStart])) targetStart++;
+  for (let end = start; end < text.length; end++) {
+    const char = text[end];
+    if (char === '\\') { end++; continue; }
+    if (char === '<' && end === targetStart) angle = true;
+    if (char === '>') angle = false;
+    if (!angle && char === '(') depth++;
+    if (!angle && char === ')' && --depth === 0) return end;
+  }
+}
+
 export function attachmentLinks(text, workspace) {
   const visible = withoutCode(text);
   const pattern = /!?\[([^\]\n]*)\]\(/gu;
@@ -63,19 +77,9 @@ export function attachmentLinks(text, workspace) {
   let cursor = 0;
   for (const match of visible.matchAll(pattern)) {
     if (match.index < cursor || (match.index > 0 && visible[match.index - 1] === '\\')) continue;
-    let end = match.index + match[0].length;
-    const start = end;
-    let depth = 1;
-    let angle = false;
-    for (; end < visible.length; end++) {
-      const char = visible[end];
-      if (char === '\\') { end++; continue; }
-      if (char === '<' && end === start) angle = true;
-      if (char === '>') angle = false;
-      if (!angle && char === '(') depth++;
-      if (!angle && char === ')' && --depth === 0) break;
-    }
-    if (depth !== 0) continue;
+    const start = match.index + match[0].length;
+    const end = linkEnd(visible, start);
+    if (end === undefined) continue;
     const raw = text.slice(start, end).trim();
     const target = raw.startsWith('<') ? /^<([^>]+)>/u.exec(raw)?.[1]
       : raw.replace(/\s+["'][^\n]*["']$/u, '');
@@ -88,6 +92,25 @@ export function attachmentLinks(text, workspace) {
     cursor = end + 1;
   }
   return { text: output + text.slice(cursor), attachments };
+}
+
+// A target may span many model deltas. Hold an incomplete link instead of
+// briefly exposing its local path before the normal attachment renderer sees it.
+export function attachmentPreview(text, workspace, { final = false } = {}) {
+  const visible = withoutCode(text);
+  let end = text.length;
+  let note = '';
+  for (const match of visible.matchAll(/!?\[([^\]\n]*)\]\(/gu)) {
+    if (match.index > 0 && visible[match.index - 1] === '\\') continue;
+    if (linkEnd(visible, match.index + match[0].length) === undefined) {
+      end = match.index;
+      if (final) note = `「${displayName(match[1] || '附件')}」（链接未完整）`;
+      break;
+    }
+  }
+  const label = /!?\[[^\]\n]*$/u.exec(visible);
+  if (!final && label && (label.index === 0 || visible[label.index - 1] !== '\\')) end = Math.min(end, label.index);
+  return attachmentLinks(text.slice(0, end), workspace).text + note;
 }
 
 function sensitive(path) {

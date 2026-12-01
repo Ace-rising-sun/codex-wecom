@@ -13,6 +13,7 @@
     .page-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
     h1 { font-size: 21px; letter-spacing: -.4px; margin: 0 0 5px; }
     p { margin: 0; color: var(--muted); }
+    .load-feedback { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin: -8px 0 18px; font-size: 12px; color: var(--muted); }
     .connection-pill { flex-shrink: 0; border: 1px solid var(--line); border-radius: 100px; padding: 4px 10px; font-size: 12px; }
     .connection-pill[data-online="true"] { color: color-mix(in srgb, var(--accent) 70%, CanvasText); background: color-mix(in srgb, var(--accent) 8%, transparent); }
     .group { margin: 0 0 10px; border: 1px solid var(--line); border-radius: 13px; background: color-mix(in srgb, currentColor 2%, transparent); overflow: clip; }
@@ -59,7 +60,6 @@
     .memory-entry button { font-size: 12px; padding: 5px 9px; }
     .subsection { border-top: 1px solid var(--line); padding-top: 16px; margin-top: 20px; }
     .subsection > summary { cursor: pointer; font-weight: 550; margin-bottom: 12px; }
-    .subsection h3, .editor-title { margin: 0 0 12px; font-size: 14px; }
     .empty-state { padding: 24px 12px; text-align: center; color: var(--muted); border: 1px dashed var(--line); border-radius: 9px; }
     .memory-list:empty { display: none; }
     @media(max-width: 480px) { main { padding: 16px; } .field-grid { grid-template-columns: 1fr; } .page-header { flex-direction: column; gap: 10px; } }
@@ -69,6 +69,7 @@
 <body>
   <main>
     <header class="page-header"><div><h1>你的企微助手</h1><p>按需展开，配置连接、交互与记忆。</p></div><span id="connection-state" class="connection-pill" role="status">正在检查连接</span></header>
+    <div id="load-feedback" class="load-feedback" hidden><span id="load-status" role="status"></span><button id="load-retry" class="secondary" type="button">重新加载</button></div>
     <details class="group" id="bot-group">
       <summary><span class="summary-copy"><strong>企微机器人</strong><span class="summary-note" id="bot-summary">正在读取…</span></span><span class="dirty-label">未保存</span></summary>
       <div class="group-content"><form id="bot-form">
@@ -142,13 +143,13 @@
         <div class="subsection">
           <div class="memory-toolbar"><label>管理范围<select id="memory-context"></select></label><p class="hint" id="memory-context-note"></p><div class="actions"><button id="memory-refresh" class="secondary" type="button">刷新记忆</button><span class="hint" id="memory-usage"></span></div><input id="memory-filter" type="search" placeholder="搜索记忆正文或标签" aria-label="搜索记忆"></div>
           <output id="memory-status" aria-live="polite"></output><fieldset id="memory-fields" disabled><div id="memory-list" class="memory-list"></div>
-          <form id="memory-entry-form"><h3 class="editor-title" id="memory-editor-title">添加一条记忆</h3><input id="memory-id" type="hidden"><input id="memory-revision" type="hidden">
+          <details id="memory-editor" class="subsection"><summary id="memory-editor-title">添加一条记忆</summary><form id="memory-entry-form"><input id="memory-id" type="hidden"><input id="memory-revision" type="hidden">
             <label>记住什么<textarea id="memory-text" maxlength="400" rows="3" required placeholder="例如：解释代码时先给一个例子，再说明原理。"></textarea><span class="hint" id="memory-character-count">0 / 200 字符</span></label>
             <div class="field-grid"><label>使用范围<select id="memory-scope"><option value="global">当前聊天通用</option><option value="workspace">仅当前工作区</option></select></label><label>内容类别<select id="memory-category"><option value="fact">背景事实</option><option value="preference">沟通偏好</option></select></label></div>
             <div class="field-grid"><label>调用方式<select id="memory-mode"><option value="relevant">按需使用</option><option value="always">每轮常驻</option></select></label><label>标签<input id="memory-tags" placeholder="用逗号分隔，例如：表达,代码"></label></div>
             <p class="hint">每条最多 200 字符、8 个标签，常驻最多 4 条。每轮精选最多 8 条、1200 字符；记忆不改变任务授权。</p>
             <div class="actions"><button id="memory-entry-save">保存记忆</button><button id="memory-entry-cancel" class="secondary" type="button" hidden>取消编辑</button></div>
-          </form>
+          </form></details>
           <details class="subsection"><summary>待确认建议与自动变更</summary><p class="hint" id="memory-learning"></p><div id="memory-suggestions" class="memory-list"></div><div id="memory-changes" class="memory-list"></div></details>
           <details class="subsection"><summary>本聊天最近一轮使用的记忆</summary><div id="memory-used" class="memory-list"></div></details>
           <details class="subsection"><summary>备份与恢复</summary><p class="hint">导出当前聊天的记忆。JSON 可恢复，Markdown 便于阅读。导入按编号合并；聊天范围不符或内容冲突时不会写入。</p>
@@ -190,6 +191,14 @@
     let memoryFormContext;
     let memoryLoadSequence = 0;
     let exportFormat = 'json';
+    let exportSequence = 0;
+    let fileSequence = 0;
+    let memoryBusy = false;
+    const controlLocks = new WeakMap();
+    const loaded = { settings: false, bot: false, office: false };
+    const loadingErrors = new Map();
+    let initializing = false;
+    let uiReady = false;
     const emit = message => window.parent.postMessage({ jsonrpc: '2.0', ...message }, '*');
 
     window.addEventListener('message', ({ source, data }) => {
@@ -229,6 +238,45 @@
       return result.structuredContent;
     }
 
+    function setDisabled(control, disabled) {
+      const lock = controlLocks.get(control);
+      if (lock) lock.disabled = disabled;
+      else control.disabled = disabled;
+    }
+
+    function lockControls(...roots) {
+      const selector = 'input, select, textarea, button, fieldset';
+      const controls = [...new Set(roots.flatMap(root => root.matches(selector) ? [root] : [...root.querySelectorAll(selector)]))];
+      for (const control of controls) {
+        const lock = controlLocks.get(control) ?? { count: 0, disabled: control.disabled };
+        lock.count++; controlLocks.set(control, lock); control.disabled = true;
+      }
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        for (const control of controls) {
+          const lock = controlLocks.get(control);
+          if (--lock.count === 0) { control.disabled = lock.disabled; controlLocks.delete(control); }
+        }
+      };
+    }
+
+    function lockMemory() {
+      if (memoryBusy) return;
+      memoryBusy = true;
+      const unlock = lockControls(element('memory-group'));
+      return () => { memoryBusy = false; unlock(); };
+    }
+
+    function memoryView() {
+      return memoryData ? { key: memoryData.contextKey, scope: memoryData.scope, sequence: memoryLoadSequence } : null;
+    }
+
+    function sameMemoryView(view) {
+      return view && view.key === memoryData?.contextKey && view.scope === memoryData?.scope && view.sequence === memoryLoadSequence;
+    }
+
     function markSaved(id) {
       const form = element(id);
       if (!form) return;
@@ -262,49 +310,44 @@
     async function loadSettings() {
       const info = await tool('wecom.settings.read');
       savedValues = info.values;
-      for (const effort of info.schema.properties.reasoningEffort.enum) {
-        element('effort').append(new Option(effort, effort));
+      const clean = id => !element(id + '-form').dataset.dirty;
+      const options = (id, values, selected, form) => {
+        const field = element(id); const previous = field.value;
+        field.replaceChildren(...values.map(value => new Option(value.title ?? value, value.const ?? value)));
+        field.value = clean(form) || !previous ? selected : previous;
+      };
+      options('effort', info.schema.properties.reasoningEffort.enum, info.values.reasoningEffort, 'model');
+      if (clean('model')) element('model').value = info.values.model;
+      options('message-mode', info.schema.properties.messageMode.oneOf, info.values.messageMode, 'execution');
+      if (clean('execution')) {
+        const timeout = info.values.taskTimeoutMinutes;
+        element('task-timeout-enabled').checked = timeout > 0;
+        element('task-timeout-minutes').value = timeout || 30;
       }
-      element('model').value = info.values.model;
-      element('effort').value = info.values.reasoningEffort;
-      for (const option of info.schema.properties.messageMode.oneOf) {
-        element('message-mode').append(new Option(option.title, option.const));
-      }
-      element('message-mode').value = info.values.messageMode;
-      showMessageMode();
-      const timeout = info.values.taskTimeoutMinutes;
-      element('task-timeout-enabled').checked = timeout > 0;
-      element('task-timeout-minutes').value = timeout || 30;
       element('task-timeout-minutes').max = info.schema.properties.taskTimeoutMinutes.maximum;
-      showTaskTimeout();
-      element('execution-save').disabled = false;
-      for (const key of Object.keys(info.schema.properties.collectionLimits.properties)) {
+      showMessageMode(); showTaskTimeout();
+      if (clean('collection')) for (const key of Object.keys(info.schema.properties.collectionLimits.properties)) {
         element('collection-' + key).value = info.values.collectionLimits[key];
       }
-      element('collection-save').disabled = false;
-      const memory = info.values.memory;
-      element('memory-enabled').checked = memory.enabled;
-      element('memory-auto').checked = memory.autoMemory;
-      element('memory-capacity').value = memory.capacity;
-      element('memory-directory').value = memory.directory;
-      element('memory-config-save').disabled = !botReady;
-      refreshSummaries();
+      if (clean('memory-config')) {
+        const memory = info.values.memory;
+        element('memory-enabled').checked = memory.enabled;
+        element('memory-auto').checked = memory.autoMemory;
+        element('memory-capacity').value = memory.capacity;
+        element('memory-directory').value = memory.directory;
+      }
       const persona = info.schema.properties.persona.properties;
-      for (const option of persona.style.oneOf) {
-        element('persona-style').append(new Option(option.title, option.const));
+      options('persona-style', persona.style.oneOf, info.values.persona.style, 'preferences');
+      if (clean('preferences')) {
+        element('persona-instructions').value = info.values.persona.instructions;
+        element('local-notices').checked = info.values.localNotices;
       }
-      element('persona-style').value = info.values.persona.style;
-      element('persona-instructions').value = info.values.persona.instructions;
       element('persona-instructions').maxLength = persona.instructions.maxLength;
-      element('local-notices').checked = info.values.localNotices;
       showCustomPersona();
-      for (const access of info.schema.properties.memberAccess.enum) {
-        element('member-access').append(new Option(access, access));
-      }
-      element('member-access').value = info.values.memberAccess;
-      element('model-save').disabled = false;
-      element('preferences-save').disabled = false;
-      element('access-save').disabled = false;
+      options('member-access', info.schema.properties.memberAccess.enum, info.values.memberAccess, 'access');
+      for (const group of ['model', 'execution', 'collection', 'preferences', 'access']) setDisabled(element(group + '-save'), false);
+      setDisabled(element('memory-config-save'), !botReady);
+      refreshSummaries();
     }
 
     function showCustomPersona() {
@@ -327,7 +370,7 @@
       const enabled = element('task-timeout-enabled').checked;
       const minutes = element('task-timeout-minutes');
       element('task-timeout-field').hidden = !enabled;
-      minutes.disabled = !enabled;
+      setDisabled(minutes, !enabled);
       minutes.required = enabled;
     }
 
@@ -335,13 +378,13 @@
 
     async function loadBot({ setFields = true } = {}) {
       credentialKey = await tool('wecom.settings.botRead');
-      if (setFields) {
+      if (setFields && !element('bot-form').dataset.dirty) {
         element('bot-id').value = credentialKey.botId;
         element('workspace').value = credentialKey.workspace;
       }
       element('secret').required = !credentialKey.configured;
       element('secret').placeholder = credentialKey.configured ? '留空可保留现有 Secret' : '输入机器人 Secret';
-      element('bot-save').disabled = false;
+      setDisabled(element('bot-save'), false);
       const status = credentialKey.status;
       botReady = Boolean(status?.paired);
       const connection = element('connection-state');
@@ -349,7 +392,7 @@
       connection.dataset.online = String(Boolean(status?.connected));
       const workspace = credentialKey.workspace.split(/[\\/]/).filter(Boolean).at(-1);
       element('bot-summary').textContent = `${status?.connected ? '长连接在线' : credentialKey.configured ? '已配置，等待连接' : '尚未配置'}${workspace ? ' · ' + workspace : ''}`;
-      element('memory-config-save').disabled = !botReady || !savedValues;
+      setDisabled(element('memory-config-save'), !botReady || !savedValues);
     }
 
     let cliPoll;
@@ -388,9 +431,9 @@
     });
     window.addEventListener('pagehide', () => clearTimeout(cliPoll));
 
-    async function seal(secret) {
+    async function seal(secret, publicKey) {
       if (!globalThis.crypto?.subtle) throw new Error('当前界面无法加密 Secret，请重新打开插件设置。');
-      const key = await crypto.subtle.importKey('spki', Uint8Array.from(atob(credentialKey.publicKey), char => char.charCodeAt(0)),
+      const key = await crypto.subtle.importKey('spki', Uint8Array.from(atob(publicKey), char => char.charCodeAt(0)),
         { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']);
       const data = new TextEncoder().encode(secret);
       try {
@@ -401,65 +444,60 @@
 
     element('model-form').addEventListener('submit', async event => {
       event.preventDefault();
-      const button = element('model-save');
+      const unlock = lockControls(element('model-form'));
       const status = element('model-status');
-      button.disabled = true;
       status.textContent = '正在保存…';
       try {
         await tool('wecom.settings.update', { set: { model: element('model').value.trim(), reasoningEffort: element('effort').value } });
         status.textContent = '模型已保存，下次企微任务生效。';
       } catch (error) { status.textContent = error.message; }
-      finally { button.disabled = false; }
+      finally { unlock(); }
     });
 
     element('execution-form').addEventListener('submit', async event => {
       event.preventDefault();
-      const button = element('execution-save');
+      const unlock = lockControls(element('execution-form'));
       const status = element('execution-status');
       const minutes = element('task-timeout-enabled').checked ? element('task-timeout-minutes').valueAsNumber : 0;
       const messageMode = element('message-mode').value;
-      button.disabled = true;
       status.textContent = '正在保存…';
       try {
         await tool('wecom.settings.update', { set: { messageMode, taskTimeoutMinutes: minutes } });
         status.textContent = '任务执行设置已保存。';
       } catch (error) { status.textContent = error.message; }
-      finally { button.disabled = false; }
+      finally { unlock(); }
     });
 
     element('collection-form').addEventListener('submit', async event => {
       event.preventDefault();
-      const button = element('collection-save');
+      const unlock = lockControls(element('collection-form'));
       const status = element('collection-status');
       const collectionLimits = Object.fromEntries(['maxMessages', 'maxAttachments', 'maxTextChars', 'maxAttachmentMiB']
         .map(key => [key, element('collection-' + key).valueAsNumber]));
-      button.disabled = true;
       status.textContent = '正在保存…';
       try {
         await tool('wecom.settings.update', { set: { collectionLimits } });
         status.textContent = '材料收集设置已保存，后续消息立即生效，已收材料保留。';
       } catch (error) { status.textContent = error.message; }
-      finally { button.disabled = false; }
+      finally { unlock(); }
     });
 
     element('access-form').addEventListener('submit', async event => {
       event.preventDefault();
-      const button = element('access-save');
+      const unlock = lockControls(element('access-form'));
       const status = element('access-status');
-      button.disabled = true;
       status.textContent = '正在保存…';
       try {
         await tool('wecom.settings.update', { set: { memberAccess: element('member-access').value } });
         status.textContent = '使用权限已保存。';
       } catch (error) { status.textContent = error.message; }
-      finally { button.disabled = false; }
+      finally { unlock(); }
     });
 
     element('preferences-form').addEventListener('submit', async event => {
       event.preventDefault();
-      const button = element('preferences-save');
+      const unlock = lockControls(element('preferences-form'));
       const status = element('preferences-status');
-      button.disabled = true;
       status.textContent = '正在保存…';
       try {
         await tool('wecom.settings.update', { set: {
@@ -468,28 +506,30 @@
         } });
         status.textContent = '已保存。';
       } catch (error) { status.textContent = error.message; }
-      finally { button.disabled = false; }
+      finally { unlock(); }
     });
 
     element('bot-form').addEventListener('submit', async event => {
       event.preventDefault();
-      const button = element('bot-save');
+      const unlock = lockControls(element('bot-form'));
       const status = element('bot-status');
-      button.disabled = true;
+      const input = { botId: element('bot-id').value.trim(), workspace: element('workspace').value.trim(), secret: element('secret').value.trim() };
       status.textContent = '正在验证企微长连接…';
       try {
-        const secretField = element('secret');
-        const secret = secretField.value.trim();
-        secretField.value = '';
+        const key = await tool('wecom.settings.botRead');
         const result = await tool('wecom.settings.botSave', {
-          botId: element('bot-id').value.trim(), workspace: element('workspace').value.trim(),
-          token: credentialKey.token, ...(secret ? { sealedSecret: await seal(secret) } : {}),
+          botId: input.botId, workspace: input.workspace, token: key.token,
+          ...(input.secret ? { sealedSecret: await seal(input.secret, key.publicKey) } : {}),
         });
-        await loadCli();
-        status.textContent = result.paired ? '已连接，原私聊绑定有效。' : `已连接。在企微私聊发送 ${result.pair} 完成配对。`;
+        element('secret').value = '';
         markSaved('bot-form');
+        status.textContent = result.paired ? '已连接，原私聊绑定有效。' : `已连接。在企微私聊发送 ${result.pair} 完成配对。`;
+        await loadCli().catch(error => { element('cli-status').textContent = error.message; });
       } catch (error) { status.textContent = error.message; }
-      finally { await loadBot({ setFields: false }).catch(() => { button.disabled = true; }); }
+      finally {
+        await loadBot({ setFields: false }).catch(() => { element('connection-state').textContent = '连接状态未能刷新'; });
+        unlock();
+      }
     });
 
     function resetMemoryForm() {
@@ -497,6 +537,7 @@
       element('memory-id').value = '';
       element('memory-revision').value = '';
       element('memory-editor-title').textContent = '添加一条记忆';
+      element('memory-editor').open = false;
       element('memory-entry-cancel').hidden = true;
       memoryFormContext = memoryData ? { key: memoryData.contextKey, scope: memoryData.scope } : null;
       markSaved('memory-entry-form'); updateMemoryCount();
@@ -520,14 +561,15 @@
       const box = document.createElement('div'); box.className = 'empty-state'; box.textContent = text; container.append(box);
     }
 
-    function actionButton(text, action, danger = false) {
+    function actionButton(text, action, danger = false, mutation = true) {
       const button = document.createElement('button'); button.type = 'button'; button.textContent = text;
       button.className = 'secondary' + (danger ? ' danger' : '');
       button.onclick = async () => {
-        button.disabled = true; element('memory-context').disabled = true;
+        const unlock = mutation ? lockMemory() : lockControls(button);
+        if (!unlock) return;
         try { await action(button); }
         catch (error) { element('memory-status').textContent = error.message; }
-        finally { button.disabled = false; element('memory-context').disabled = false; }
+        finally { unlock(); }
       };
       return button;
     }
@@ -554,10 +596,11 @@
           element('memory-mode').value = entry.mode; element('memory-category').value = entry.category;
           element('memory-scope').value = entry.scope === 'global' ? 'global' : 'workspace';
           element('memory-editor-title').textContent = '编辑 ' + entry.id;
+          element('memory-editor').open = true;
           element('memory-entry-cancel').hidden = false;
           memoryFormContext = { key: memoryData.contextKey, scope: memoryData.scope };
           updateMemoryCount(); element('memory-text').focus();
-        }));
+        }, false, false));
         const remove = actionButton('删除', async button => {
           if (button.dataset.confirm !== 'true') { button.dataset.confirm = 'true'; button.textContent = '确认删除'; return; }
           await changeMemory({ action: 'delete', id: entry.id, expectedRevision: entry.revision });
@@ -602,8 +645,8 @@
 
     async function refreshMemories(key) {
       const sequence = ++memoryLoadSequence;
-      element('memory-fields').disabled = true;
-      element('memory-entry-save').disabled = true;
+      setDisabled(element('memory-fields'), true);
+      setDisabled(element('memory-entry-save'), true);
       element('memory-usage').textContent = '正在读取…';
       try {
         const data = await tool('wecom.memory.list', key ? { contextKey: key } : {});
@@ -636,8 +679,8 @@
         }
       } finally {
         if (sequence === memoryLoadSequence) {
-          element('memory-entry-save').disabled = !memoryData;
-          element('memory-fields').disabled = !memoryData;
+          setDisabled(element('memory-entry-save'), !memoryData);
+          setDisabled(element('memory-fields'), !memoryData);
         }
       }
     }
@@ -661,7 +704,8 @@
       event.preventDefault();
       if (!memoryData) return;
       if ([...element('memory-text').value.trim()].length > 200) { element('memory-status').textContent = '每条记忆最多 200 字符。'; return; }
-      element('memory-entry-save').disabled = true; element('memory-context').disabled = true;
+      const unlock = lockMemory();
+      if (!unlock) return;
       try {
         await changeMemory({ action: element('memory-id').value ? 'update' : 'add',
           ...(element('memory-id').value ? { id: element('memory-id').value, expectedRevision: Number(element('memory-revision').value) } : {}),
@@ -670,10 +714,11 @@
           tags: element('memory-tags').value.split(/[,，]/).map(tag => tag.trim()).filter(Boolean) }, memoryFormContext);
         resetMemoryForm(); await refreshMemories(memoryData.contextKey);
       } catch (error) { element('memory-status').textContent = error.message; }
-      finally { element('memory-entry-save').disabled = false; element('memory-context').disabled = false; }
+      finally { unlock(); }
     };
     element('memory-config-form').onsubmit = async event => {
-      event.preventDefault(); const button = element('memory-config-save'); button.disabled = true;
+      event.preventDefault(); const unlock = lockMemory();
+      if (!unlock) return;
       element('memory-config-status').textContent = '正在保存…';
       try {
         await tool('wecom.settings.update', { set: { memory: { enabled: element('memory-enabled').checked,
@@ -682,56 +727,76 @@
         element('memory-config-status').textContent = '记忆设置已保存，对接下来开始的任务生效。';
         if (memoryData) await refreshMemories(memoryData.contextKey);
       } catch (error) { element('memory-config-status').textContent = error.message; }
-      finally { button.disabled = false; }
+      finally { unlock(); }
     };
     for (const format of ['json', 'md']) element('memory-' + format).onclick = async () => {
       if (!memoryData) return;
+      const view = memoryView(); const request = ++exportSequence;
       try {
-        const result = await tool('wecom.memory.export', { contextKey: memoryData.contextKey, format });
+        const result = await tool('wecom.memory.export', { contextKey: view.key, format });
+        if (!sameMemoryView(view) || request !== exportSequence) return;
         exportFormat = format; element('memory-export').value = result.text; element('memory-download').hidden = false;
-      } catch (error) { element('memory-status').textContent = error.message; }
+      } catch (error) { if (sameMemoryView(view) && request === exportSequence) element('memory-status').textContent = error.message; }
     };
     element('memory-download').onclick = () => {
       const url = URL.createObjectURL(new Blob([element('memory-export').value], { type: exportFormat === 'json' ? 'application/json' : 'text/markdown' }));
       const link = document.createElement('a'); link.href = url; link.download = 'wecom-memory.' + exportFormat; link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     };
+    element('memory-restore').oninput = () => { fileSequence++; };
     element('memory-file').onchange = async () => {
       const file = element('memory-file').files[0];
+      const view = memoryView(); const request = ++fileSequence;
       if (file?.size > 4 * 1024 * 1024) { element('memory-status').textContent = 'JSON 备份最多 4 MiB。'; return; }
-      if (file) element('memory-restore').value = await file.text();
+      try {
+        const text = file ? await file.text() : '';
+        if (sameMemoryView(view) && request === fileSequence) element('memory-restore').value = text;
+      } catch { if (sameMemoryView(view) && request === fileSequence) element('memory-status').textContent = '未能读取备份文件，请重新选择。'; }
     };
     element('memory-restore-button').onclick = async () => {
       if (!memoryData || !element('memory-restore').value.trim()) { element('memory-status').textContent = '请先选择或粘贴 JSON 备份。'; return; }
-      element('memory-restore-button').disabled = true;
+      const unlock = lockMemory();
+      if (!unlock) return;
+      const view = memoryView(); const document = element('memory-restore').value;
       try {
-        await changeMemory({ action: 'restore', document: element('memory-restore').value });
-        element('memory-restore').value = ''; await refreshMemories(memoryData.contextKey);
+        await changeMemory({ action: 'restore', document }, view);
+        element('memory-restore').value = ''; await refreshMemories(view.key);
       } catch (error) { element('memory-status').textContent = error.message; }
-      finally { element('memory-restore-button').disabled = false; }
+      finally { unlock(); }
     };
 
-    if (window.parent !== window) {
-      request('ui/initialize', { appInfo: { name: 'wecom-codex-settings', version: '0.2.0' }, appCapabilities: {}, protocolVersion: '2026-01-26' })
-        .then(() => {
+    async function initializeSettings() {
+      if (initializing) return;
+      initializing = true; element('load-retry').disabled = true;
+      try {
+        if (!uiReady) {
+          await request('ui/initialize', { appInfo: { name: 'wecom-codex-settings', version: '0.2.0' }, appCapabilities: {}, protocolVersion: '2026-01-26' });
           emit({ method: 'ui/notifications/initialized' });
           const stopSizeUpdates = observeAppContentSize(document.querySelector('main'), height =>
             emit({ method: 'ui/notifications/size-changed', params: { height } }));
-          window.addEventListener('pagehide', stopSizeUpdates, { once: true });
-          return Promise.all([
-            loadSettings().catch(error => {
-              element('model-status').textContent = error.message;
-              element('execution-status').textContent = error.message;
-              element('collection-status').textContent = error.message;
-              element('preferences-status').textContent = error.message;
-              element('access-status').textContent = error.message;
-            }),
-            loadBot().catch(error => { element('bot-status').textContent = error.message; }),
-            loadCli().catch(error => { element('cli-status').textContent = error.message; }),
-          ]);
-        })
-        .catch(error => { element('bot-status').textContent = error.message; });
+          window.addEventListener('pagehide', stopSizeUpdates, { once: true }); uiReady = true;
+        }
+        const parts = { settings: ['设置', loadSettings], bot: ['机器人连接', loadBot], office: ['办公授权', loadCli] };
+        await Promise.all(Object.entries(parts).filter(([key]) => !loaded[key]).map(async ([key, [label, load]]) => {
+          try { await load(); loaded[key] = true; loadingErrors.delete(key); }
+          catch (error) {
+            loadingErrors.set(key, `${label}：${error.message}`);
+            if (key === 'settings') for (const group of ['model', 'execution', 'collection', 'preferences', 'access', 'memory']) element(group + '-summary').textContent = '读取未完成，可点击上方重新加载';
+            if (key === 'bot') { element('connection-state').textContent = '连接检查未完成'; element('bot-summary').textContent = '读取未完成，可点击上方重新加载'; }
+            if (key === 'office') element('office-summary').textContent = '读取未完成，可点击上方重新加载';
+          }
+        }));
+      } catch (error) { loadingErrors.set('initialize', error.message); }
+      finally {
+        if (uiReady) loadingErrors.delete('initialize');
+        element('load-feedback').hidden = !loadingErrors.size;
+        element('load-status').textContent = [...loadingErrors.values()].join('；');
+        element('load-retry').disabled = false; initializing = false;
+      }
     }
+    element('load-retry').onclick = initializeSettings;
+
+    if (window.parent !== window) void initializeSettings();
   </script>
 </body>
 </html>

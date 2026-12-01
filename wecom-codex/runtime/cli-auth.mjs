@@ -14,22 +14,31 @@ export function officeEnvironment(env) {
 }
 
 async function savedCredentials() {
+  let key, data, modified;
   try {
-    const key = Buffer.from((await readFile(keyFile, 'utf8')).trim(), 'base64');
-    const data = await readFile(credentialFile);
-    const decipher = createDecipheriv('aes-256-gcm', key, data.subarray(0, 12));
-    decipher.setAuthTag(data.subarray(-16));
-    const value = JSON.parse(Buffer.concat([decipher.update(data.subarray(12, -16)), decipher.final()]).toString());
-    return { value, modified: (await stat(credentialFile)).mtimeMs };
+    key = await readFile(keyFile, 'utf8');
+    data = await readFile(credentialFile);
+    modified = (await stat(credentialFile)).mtimeMs;
   } catch (error) {
     if (error.code === 'ENOENT') return undefined;
     throw new Error('办公授权缓存无法读取，请检查插件私有数据目录。', { cause: error });
+  }
+  try {
+    const decipher = createDecipheriv('aes-256-gcm', Buffer.from(key.trim(), 'base64'), data.subarray(0, 12));
+    decipher.setAuthTag(data.subarray(-16));
+    const value = JSON.parse(Buffer.concat([decipher.update(data.subarray(12, -16)), decipher.final()]).toString());
+    if (typeof value.token !== 'string' || !value.token || typeof value.bot?.id !== 'string' || typeof value.bot.secret !== 'string') throw new Error('Invalid credential fields');
+    return { value, modified };
+  } catch (cause) {
+    throw Object.assign(new Error('办公授权缓存损坏，请使用检查授权重新连接。', { cause }), { invalidCredentials: true });
   }
 }
 
 export async function officeAuthorized() {
   const config = await readJson(configFile, {});
-  const saved = await savedCredentials();
+  let saved;
+  try { saved = await savedCredentials(); }
+  catch (error) { if (error.invalidCredentials) return false; throw error; }
   return Boolean(config.secret && saved?.value.token && saved.value.bot?.id === config.botId
     && saved.value.bot.secret === config.secret);
 }
@@ -58,14 +67,19 @@ async function acquireLock() {
 export async function ensureOfficeAuthorization({ force = false } = {}) {
   const config = await readJson(configFile, {});
   if (!config.botId || !config.secret) return { state: 'unconfigured' };
-  const saved = await savedCredentials();
-  if (!force && await officeAuthorized() && Date.now() - saved.modified < cliRenewInterval) return { state: 'ready' };
+  if (!force) {
+    let saved;
+    try { saved = await savedCredentials(); }
+    catch (error) { if (error.invalidCredentials) return { state: 'check_failed' }; throw error; }
+    if (saved?.value.bot.id === config.botId && saved.value.bot.secret === config.secret
+      && Date.now() - saved.modified < cliRenewInterval) return { state: 'ready' };
+  }
   await mkdir(directory, { recursive: true, mode: 0o700 });
   if (!await acquireLock()) return { state: 'renewing' };
   try {
-    if (saved && (saved.value.bot?.id !== config.botId || saved.value.bot.secret !== config.secret)) {
-      await rm(credentialFile, { force: true });
-    }
+    let invalidCredentials = false;
+    try { await savedCredentials(); }
+    catch (error) { if (!error.invalidCredentials) throw error; invalidCredentials = true; }
     const time = Math.floor(Date.now() / 1000);
     const nonce = 'cli_' + time + '_' + randomBytes(8).toString('hex');
     const signature = createHash('sha256').update(config.secret + config.botId + time + nonce).digest('hex');
@@ -86,24 +100,44 @@ export async function ensureOfficeAuthorization({ force = false } = {}) {
     const latest = await readJson(configFile, {});
     if (latest.botId !== config.botId || latest.secret !== config.secret) return { state: 'renewing' };
     await mkdir(cliAccount, { recursive: true, mode: 0o700 });
-    let key;
-    try {
-      key = Buffer.from((await readFile(keyFile, 'utf8')).trim(), 'base64');
-    } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
-      key = randomBytes(32);
-      await writeFile(keyFile, key.toString('base64'), { mode: 0o600, flag: 'wx' });
+    const readOriginal = path => readFile(path).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+    const [originalKey, originalCredentials] = await Promise.all([readOriginal(keyFile), readOriginal(credentialFile)]);
+    let key = originalKey && Buffer.from(originalKey.toString().trim(), 'base64');
+    const replaceKey = !key || key.length !== 32;
+    if (replaceKey) key = randomBytes(32);
+    // Only a successful refresh may replace an unreadable cache. Keep its exact
+    // bytes for recovery, including a malformed key; failed refreshes touch neither.
+    if (invalidCredentials || (originalCredentials && !originalKey) || (replaceKey && originalKey)) {
+      const suffix = '.invalid-' + randomUUID();
+      if (originalKey) await writeFile(keyFile + suffix, originalKey, { mode: 0o600, flag: 'wx' });
+      if (originalCredentials) await writeFile(credentialFile + suffix, originalCredentials, { mode: 0o600, flag: 'wx' });
     }
     const iv = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', key, iv);
     const value = { bot: { id: config.botId, secret: config.secret, create_time: time }, token: data.token };
     const encrypted = Buffer.concat([iv, cipher.update(JSON.stringify(value)), cipher.final(), cipher.getAuthTag()]);
     const temporary = credentialFile + '.' + randomUUID();
+    const temporaryKey = keyFile + '.' + randomUUID();
+    let keyReplaced = false;
     try {
       await writeFile(temporary, encrypted, { mode: 0o600, flag: 'wx' });
+      if (replaceKey) {
+        await writeFile(temporaryKey, key.toString('base64'), { mode: 0o600, flag: 'wx' });
+        await rename(temporaryKey, keyFile);
+        keyReplaced = true;
+      }
       await rename(temporary, credentialFile);
+    } catch (error) {
+      if (keyReplaced) {
+        if (originalKey) {
+          await writeFile(temporaryKey, originalKey, { mode: 0o600, flag: 'wx' });
+          await rename(temporaryKey, keyFile);
+        } else await rm(keyFile, { force: true });
+      }
+      throw error;
     } finally {
       await rm(temporary, { force: true });
+      await rm(temporaryKey, { force: true });
     }
     return { state: 'ready' };
   } catch {

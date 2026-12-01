@@ -1,5 +1,6 @@
 import { createHash, randomInt } from 'node:crypto';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { directory } from './local.mjs';
 import { lstat, realpath } from 'node:fs/promises';
 import { MemoryStore, exportMemory, memoryHelp, memoryPrompt, selectMemory, workspaceKey } from './memory.mjs';
 import { MemoryWorker } from './memory-worker.mjs';
@@ -112,7 +113,6 @@ export class MemoryService {
   async saveSettings(value) {
     return this.serialize(async () => {
       validateMemorySettings(value);
-      await this.worker.cancel();
       const current = await readPreferences();
       const next = validateMemorySettings({ ...current.memory, ...value });
       let parent = next.directory;
@@ -124,12 +124,25 @@ export class MemoryService {
       }
       next.directory = resolve(existing, relative(parent, next.directory));
       validateMemorySettings(next);
+      const privateRoot = await realpath(directory);
+      const inside = (root, path) => {
+        const name = relative(root, path);
+        return !isAbsolute(name) && name !== '..' && !name.startsWith('..' + sep);
+      };
+      const reserved = await Promise.all(['tasks', 'attachments', 'package', 'cli-account'].map(async name => {
+        const path = join(privateRoot, name);
+        return realpath(path).catch(error => { if (error.code === 'ENOENT') return path; throw error; });
+      }));
+      if (inside(next.directory, privateRoot) || reserved.some(root => inside(root, next.directory) || inside(next.directory, root))) {
+        throw new Error('记忆目录不能覆盖插件运行数据，请选择独立的记忆目录。');
+      }
       // Keep private memory out of any Git checkout, including another project.
       for (let path = next.directory; ; path = dirname(path)) {
         const git = await lstat(join(path, '.git')).catch(error => { if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error; return null; });
         if (git) throw new Error('记忆目录不能位于 Git 仓库中，请选择本机私有目录。');
         if (dirname(path) === path) break;
       }
+      await this.worker.cancel();
       if (next.directory !== this.store.directory) await this.store.migrate(next.directory);
       await updatePreferences({ memory: next });
       this.state.memoryDirectories = [...new Set([...this.protectedDirectories(), next.directory])];

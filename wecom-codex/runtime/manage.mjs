@@ -7,7 +7,7 @@ import { Writable } from 'node:stream';
 import { text } from 'node:stream/consumers';
 import { setTimeout as pause } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { configFile, control, directory, isWindows, label, plist, prepareDirectory, readBridgeStatus, readJson, saveJson, stateFile } from './local.mjs';
+import { assertRestartable, configFile, control, directory, isWindows, label, plist, prepareDirectory, readBridgeStatus, readJson, saveJson, stateFile } from './local.mjs';
 import { codexExecutable, installDependencies, runWindowsTask } from './platform.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -62,7 +62,7 @@ async function waitForBridge(accept, failure) {
 
 async function updateBridge() {
   const initial = await control('/status');
-  if (initial.active || initial.waiting > 0) throw new Error('企微还有任务，请在任务结束后更新后台服务。');
+  assertRestartable(initial, '企微还有任务，请在任务结束后更新后台服务。');
   const staged = await mkdtemp(join(directory, '.package-'));
   const backup = join(directory, '.previous-' + randomUUID());
   let replaced = false;
@@ -75,7 +75,7 @@ async function updateBridge() {
     }
     installDependencies(staged);
     const latest = await control('/status');
-    if (latest.active || latest.waiting > 0) throw new Error('企微还有任务，请在任务结束后更新后台服务。');
+    assertRestartable(latest, '企微还有任务，请在任务结束后更新后台服务。');
     await stop();
     stopped = true;
     await rename(runtime, backup);
@@ -102,7 +102,13 @@ async function updateBridge() {
   } finally {
     await rm(staged, { recursive: true, force: true });
   }
-  await rm(backup, { recursive: true, force: true });
+  try {
+    await rm(backup, { recursive: true, force: true });
+  } catch {
+    // The new service is already committed and healthy. Cleanup failure must not
+    // report an update failure and roll the desktop plugin back to an older version.
+    console.error('企微后台已更新，旧版本备份清理未完成，残留目录已保留，可稍后手动清理 .previous-* 目录。');
+  }
 }
 
 async function ask(defaultWorkspace) {

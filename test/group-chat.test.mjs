@@ -13,7 +13,7 @@ import { pathToFileURL } from 'node:url';
 import { memberAccessModes } from '../wecom-codex/runtime/model-settings.mjs';
 
 const isDelivery = event => event.type === 'message' || (event.type === 'reply' && event.finish && event.text.includes('\n\n⏱ 耗时：'));
-const answer = event => event.text?.split('\n\n⏱ 耗时：')[0];
+const answer = event => event.text?.replace(/^<think>[\s\S]*?<\/think>\s*/u, '').split('\n\n⏱ 耗时：')[0];
 
 const sdk = `
   import { EventEmitter } from 'node:events';
@@ -29,6 +29,7 @@ const sdk = `
     }
     disconnect() {}
     async replyStream(frame, streamId, text, finish) {
+      if (frame.body.msgid === 'cancel-batch' && !finish) await new Promise(resolve => setTimeout(resolve, 500));
       record({ type: 'reply', id: frame.body.msgid, streamId, finish, to: frame.body.chatid ?? frame.body.from.userid, text });
     }
     async sendMessage(to, body) {
@@ -36,6 +37,7 @@ const sdk = `
     }
     async downloadFile(url) {
       record({ type: 'download', url });
+      if (url === 'slow-download') await new Promise(resolve => setTimeout(resolve, 500));
       if (url === 'download-fail') throw new Error('fixture download failure');
       if (url.startsWith('bytes:')) return { buffer: Buffer.alloc(Number(url.slice(6))), filename: 'fixture.bin' };
       return { buffer: Buffer.from(url), filename: 'fixture.png' };
@@ -113,7 +115,7 @@ const appServer = `  const { createInterface } = require('node:readline');
           writeFileSync(file, name);
           output += '\\n![图](<' + image + '>)\\n[报告](<' + file + '>)';
         }
-        send({ method: 'item/completed', params: { threadId, turnId, item: { type: 'agentMessage', text: output } } });
+        send({ method: 'item/completed', params: { threadId, turnId, item: { id: 'answer-' + turnId, type: 'agentMessage', phase: 'final_answer', text: output } } });
       }
       send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status } } });
     };
@@ -126,6 +128,17 @@ const appServer = `  const { createInterface } = require('node:readline');
       return send({ id: approvalId, method: 'item/commandExecution/requestApproval',
         params: { threadId, turnId, command: name } });
     }
+    if (name.startsWith('hold-stream-')) {
+      if (params.summary !== 'auto') throw Error('Public summaries were not requested');
+      const context = params.additionalContext['wecom-codex-delivery'].value;
+      const root = JSON.parse(context.match(/本轮产物目录 (".*?")，/)[1]);
+      send({ method: 'item/reasoning/textDelta', params: { threadId, turnId, itemId: 'r-' + turnId, delta: 'RAW_REASONING_SENTINEL' } });
+      send({ method: 'item/reasoning/summaryTextDelta', params: { threadId, turnId, itemId: 'r-' + turnId, summaryIndex: 0, delta: '资料已核对：' + name } });
+      send({ method: 'item/started', params: { threadId, turnId, item: { id: 'answer-' + turnId, type: 'agentMessage', phase: 'final_answer', text: '' } } });
+      send({ method: 'item/agentMessage/delta', params: { threadId, turnId: 'stale-turn', itemId: 'answer-' + turnId, delta: 'STALE_TURN_SENTINEL' } });
+      send({ method: 'item/agentMessage/delta', params: { threadId, turnId, itemId: 'answer-' + turnId, delta: '正文提前出现：' + name + '\\n[报告](<' + join(root, name + '.txt') } });
+    }
+    if (name.startsWith('fail-')) return finish('failed');
     if (!name.startsWith('hold-')) return finish();
     writeFileSync('started-' + name, threadId);
     timer = setInterval(() => {
@@ -215,13 +228,13 @@ test('enabled groups keep their own Codex threads, memory and delivery', { timeo
   const release = name => writeFile(join(home, 'release-' + name), '');
   function localControl(path, data = {}) {
     return new Promise((resolve, reject) => {
-      const headers = windows ? { Authorization: `Bearer ${controlKey}` } : {};
-      const client = request({ socketPath, path, method: 'POST', headers }, response => {
+      const headers = { Connection: 'close', ...(windows ? { Authorization: `Bearer ${controlKey}` } : {}) };
+      const client = request({ socketPath, path, method: path === '/status' ? 'GET' : 'POST', headers }, response => {
         let body = '';
         response.setEncoding('utf8').on('data', chunk => { body += chunk; });
         response.once('end', () => resolve(JSON.parse(body)));
       });
-      client.once('error', reject); client.end(JSON.stringify(data));
+      client.once('error', reject); client.end(path === '/status' ? undefined : JSON.stringify(data));
     });
   }
   function hook(turnId, sessionId = 'local-desktop-thread', authenticated = true) {
@@ -259,14 +272,31 @@ test('enabled groups keep their own Codex threads, memory and delivery', { timeo
     assert.match(await command('ping', '@机器人 /ping', 'group-a'), /pong/);
     send('unauthorized-task', '@机器人 不允许执行', 'group-a', 'other');
     assert.equal(await result('private', '验证私聊', '验证私聊'), 'existing-private');
+    send('stop-preparing', 'hold-preparing', undefined, 'paired', { msgtype: 'file', file: { url: 'slow-download' } });
+    await waitFor(event => event.type === 'download' && event.url === 'slow-download');
+    assert.match(await command('stop-before-turn', '/stop'), /已请求停止/u);
+    await waitFor(event => isDelivery(event) && event.id === 'stop-preparing' && answer(event) === '任务已停止。');
+    assert.equal((await readdir(home)).includes('started-hold-preparing'), false);
+    assert.equal(await result('after-preparing-stop', '准备停止后继续', '准备停止后继续'), 'existing-private');
+
+    assert.match(await command('first-group-stop', '@机器人 hold-first-group', 'group-a'), /正在准备任务|等待本会话前序任务/u);
+    const firstGroupThread = await waitStarted('hold-first-group');
+    assert.match(await command('first-group-interrupt', '@机器人 /stop', 'group-a'), /已请求停止/u);
+    await waitFor(event => isDelivery(event) && event.id === 'first-group-stop' && answer(event) === '任务已停止。');
+
     const threadA = await result('a-first', '@机器人 验证群 A', '验证群 A', 'group-a');
     const threadB = await result('b-first', '@机器人 验证群 B', '验证群 B', 'group-b');
+    assert.equal(threadA, firstGroupThread);
     assert.notEqual(threadA, 'existing-private');
     assert.notEqual(threadA, threadB);
     assert.equal(await result('a-next', '@机器人 继续群 A', '继续群 A', 'group-a'), threadA);
     send('reset-a', '@机器人 /new', 'group-a');
     await waitFor(event => event.type === 'reply' && event.id === 'reset-a' && event.text.includes('新会话'));
-    assert.notEqual(await result('a-reset', '@机器人 重开群 A', '重开群 A', 'group-a'), threadA);
+    send('a-first-failed', '@机器人 fail-first-turn', 'group-a');
+    await waitFor(event => isDelivery(event) && event.id === 'a-first-failed' && answer(event) === 'Codex 本轮执行失败。');
+    const failedThread = JSON.parse(await readFile(stateFile)).groups.find(group => group.chatId === 'group-a').thread;
+    assert.notEqual(failedThread, threadA);
+    assert.equal(await result('a-reset', '@机器人 重开群 A', '重开群 A', 'group-a'), failedThread);
     assert.equal(await result('b-next', '@机器人 继续群 B', '继续群 B', 'group-b'), threadB);
     assert.match(await command('approve-in-group', '@机器人 /approve 123456', 'group-a'), /私聊/);
     assert.match(await command('disable-a', '@机器人 /group-off', 'group-a'), /已关闭/);
@@ -289,6 +319,20 @@ test('enabled groups keep their own Codex threads, memory and delivery', { timeo
         await waitFor(event => event.type === 'media' && event.to === recipient && event.kind === kind && event.media === name + '.' + extension);
       }
     }
+    send('live-private', 'hold-stream-deliver-private');
+    send('live-group', '@机器人 hold-stream-deliver-group', 'group-b');
+    for (const [id, name, recipient] of [['live-private', 'hold-stream-deliver-private', 'paired'], ['live-group', 'hold-stream-deliver-group', 'group-b']]) {
+      const live = await waitFor(event => event.type === 'reply' && event.id === id && !event.finish && event.text.includes('正文提前出现：'));
+      assert.equal(live.to, recipient); assert.match(live.text, /^<think>[\s\S]*?<\/think>\n\n正文提前出现：/u);
+      assert.ok(live.text.includes('资料已核对：' + name));
+      assert.ok(events.filter(event => event.type === 'reply' && event.id === id).every(event => !event.text.includes(home)));
+      await release(name);
+      const final = await waitFor(event => isDelivery(event) && event.id === id);
+      assert.ok(final.text.includes('</think>')); assert.ok(final.text.includes('⏱ 耗时：'));
+      assert.ok(!answer(final).includes('正文提前出现：'));
+      await waitFor(event => event.type === 'media' && event.to === recipient && event.kind === 'file' && event.media === name + '.txt');
+    }
+    assert.ok(events.every(event => !event.text?.includes('RAW_REASONING_SENTINEL') && !event.text?.includes('STALE_TURN_SENTINEL')));
     const deliveryContext = JSON.parse(await readFile(join(home, 'last-turn-context.json'), 'utf8'))['wecom-codex-delivery'];
     assert.match(deliveryContext.value, /不调用 wecom-cli/u);
     assert.match(deliveryContext.value, /已有|本轮|Markdown/u);
@@ -355,6 +399,11 @@ test('enabled groups keep their own Codex threads, memory and delivery', { timeo
     const stale = await localControl('/memory/change', { contextKey: ownerMemory.contextKey, expectedWorkspace: 'workspace:' + '0'.repeat(64),
       requestId: randomUUID(), action: 'add', text: 'STALE_FORM' });
     assert.match(stale.error, /表单已变化/u);
+    const originalMemoryDirectory = (await localControl('/memory/settings', {})).memory.directory;
+    for (const reserved of [home, dataDir, join(dataDir, 'tasks'), join(dataDir, 'tasks', 'memory'), join(dataDir, 'attachments'), join(dataDir, 'package')]) {
+      assert.match((await localControl('/memory/settings', { directory: reserved })).error, /插件运行数据/u);
+      assert.equal(JSON.parse(await readFile(join(dataDir, 'preferences.json'))).memory.directory, originalMemoryDirectory);
+    }
     const migrated = join(home, 'private-memory');
     assert.ok((await localControl('/memory/settings', { directory: migrated })).memory);
     assert.equal((await localControl('/memory/list')).entries.length, ownerMemory.entries.length);
@@ -428,6 +477,19 @@ test('enabled groups keep their own Codex threads, memory and delivery', { timeo
 
     // Materials wait for a submit command, including forwarded images. A group member sees only their own draft.
     await setPreferences(ordinary, true);
+    const beforeCancelledBatch = (await readdir(join(dataDir, 'attachments'))).sort();
+    assert.match(await command('collect-inflight', '/collect'), /已开始收集/);
+    send('collect-slow-file', '', undefined, 'paired', { msgtype: 'file', file: { url: 'slow-download' } });
+    await waitFor(event => event.type === 'download' && event.url === 'slow-download' && events.filter(e => e.type === 'download' && e.url === 'slow-download').length > 1);
+    assert.equal((await localControl('/status')).active, true);
+    await waitFor(event => event.type === 'reply' && event.id === 'collect-slow-file');
+    assert.equal((await localControl('/status')).collectedMessages, 1);
+    send('cancel-batch', '/analyze hold-cancelled-batch');
+    assert.match(await command('cancel-batch-stop', '/stop'), /已请求停止/u);
+    await waitFor(event => isDelivery(event) && event.id === 'cancel-batch' && answer(event) === '任务已停止。');
+    assert.equal((await readdir(home)).includes('started-hold-cancelled-batch'), false);
+    for (let attempt = 0; attempt < 200 && (await localControl('/status')).active; attempt++) await pause(10);
+    assert.deepEqual((await readdir(join(dataDir, 'attachments'))).sort(), beforeCancelledBatch);
     assert.match(await command('collect-begin', '/collect'), /已开始收集/);
     assert.match(await command('collect-text', '执行记录中有重复节点'), /已收集 1 条/);
     send('collect-image', '', undefined, 'paired', { msgtype: 'image', image: { url: 'image-fixture' } });
@@ -436,6 +498,7 @@ test('enabled groups keep their own Codex threads, memory and delivery', { timeo
     assert.equal(events.filter(event => event.type === 'download' && event.url === 'image-fixture').length, 1);
     assert.match(await command('collect-status', '/status'), /空闲，等待任务 0 个。你有 2 条/);
     assert.ok(events.every(event => !isDelivery(event) || !answer(event).includes('执行记录中有重复节点')));
+    assert.equal((await localControl('/status')).collectedMessages, 2);
     assert.match(await command('collect-submit', '/analyze 判断是否重复执行'), /正在准备任务|等待本会话前序任务/);
     await waitFor(event => isDelivery(event) && event.to === 'paired' && answer(event).includes('判断是否重复执行'));
     const batch = JSON.parse(await readFile(join(home, 'last-turn-input.json'), 'utf8'));
@@ -446,6 +509,7 @@ test('enabled groups keep their own Codex threads, memory and delivery', { timeo
     assert.equal(await readFile(batch[2].path, 'utf8'), 'image-fixture');
     assert.equal(events.filter(event => event.type === 'download' && event.url === 'image-fixture').length, 1);
     assert.match(await command('collect-resubmit', '/analyze'), /没有待分析的材料/);
+    assert.equal((await localControl('/status')).collectedMessages, 0);
 
     // Default collection passes the old 12-message boundary and accepts more than four attachments.
     assert.match(await command('long-collect', '/collect'), /消息条数不限/u);

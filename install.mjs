@@ -3,7 +3,7 @@ import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } fr
 import { join, resolve } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { configFile, dataParent, isWindows, readBridgeStatus, readJson } from './wecom-codex/runtime/local.mjs';
+import { assertRestartable, configFile, dataParent, isWindows, readBridgeStatus, readJson } from './wecom-codex/runtime/local.mjs';
 import { codexExecutable } from './wecom-codex/runtime/platform.mjs';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
@@ -82,31 +82,52 @@ function run(executable, args, capture = false) {
     stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit' });
 }
 
-export async function installPlugin(codex) {
+function pluginRegistration(codex) {
+  const { marketplaces } = JSON.parse(run(codex, ['plugin', 'marketplace', 'list', '--json'], true));
+  const source = marketplaces.find(item => item.name === marketplace)?.marketplaceSource;
+  if (source && source.sourceType !== 'local') throw new Error('wecom-local 已被非本地插件源使用。');
+  const plugins = source ? JSON.parse(run(codex, ['plugin', 'list', '--marketplace', marketplace, '--json'], true)).installed : [];
+  return { source, installed: plugins.some(item => item.pluginId === `${pluginName}@${marketplace}`) };
+}
+
+function restorePlugin(codex, previous, restoreInstalled = true) {
+  const current = pluginRegistration(codex);
+  const canonical = value => isWindows ? resolve(value).toLowerCase() : resolve(value);
+  if (!previous.installed && current.installed) run(codex, ['plugin', 'remove', `${pluginName}@${marketplace}`]);
+  if (current.source && (!previous.source || canonical(current.source.source) !== canonical(previous.source.source))) {
+    run(codex, ['plugin', 'marketplace', 'remove', marketplace]);
+  }
+  if (previous.source && (!current.source || canonical(current.source.source) !== canonical(previous.source.source))) {
+    run(codex, ['plugin', 'marketplace', 'add', previous.source.source]);
+  }
+  if (restoreInstalled && previous.installed) run(codex, ['plugin', 'add', `${pluginName}@${marketplace}`]);
+}
+
+export async function installPlugin(codex, previous = pluginRegistration(codex)) {
   const { version } = await readJson(join(root, pluginName, '.codex-plugin', 'plugin.json'));
   if (!/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/.test(version)) throw new Error('安装包版本无效。');
   const installDir = join(installParent, `${marketplace}-${version}`);
   await mkdir(installParent, { recursive: true });
   await stage(installDir);
 
-  const { marketplaces } = JSON.parse(run(codex, ['plugin', 'marketplace', 'list', '--json'], true));
-  const previous = marketplaces.find(item => item.name === marketplace)?.marketplaceSource;
-  if (previous && previous.sourceType !== 'local') throw new Error('wecom-local 已被非本地插件源使用。');
   const canonical = value => isWindows ? resolve(value).toLowerCase() : resolve(value);
-  if (!previous || canonical(previous.source) !== canonical(installDir)) {
-    if (previous) run(codex, ['plugin', 'marketplace', 'remove', marketplace]);
-    try {
+  let installing = false;
+  try {
+    if (!previous.source || canonical(previous.source.source) !== canonical(installDir)) {
+      if (previous.source) run(codex, ['plugin', 'marketplace', 'remove', marketplace]);
       run(codex, ['plugin', 'marketplace', 'add', installDir]);
-    } catch (error) {
-      if (previous) run(codex, ['plugin', 'marketplace', 'add', previous.source]);
-      throw error;
     }
+    installing = true;
+    run(codex, ['plugin', 'add', `${pluginName}@${marketplace}`]);
+  } catch (error) {
+    try { restorePlugin(codex, previous, installing); }
+    catch (cause) { throw new Error('插件安装失败，旧插件注册未能恢复，请重新运行安装程序。', { cause }); }
+    throw error;
   }
-  run(codex, ['plugin', 'add', `${pluginName}@${marketplace}`]);
   return installDir;
 }
 
-async function install(project) {
+export async function install(project) {
   const node = process.versions.node.split('.').map(Number);
   if (node[0] < 22 || (node[0] === 22 && node[1] < 19)) throw new Error('请使用 Node.js 22.19 或更新版本。');
   if (process.platform !== 'darwin' && !isWindows) throw new Error('此安装包支持 macOS 和 Windows。');
@@ -117,32 +138,46 @@ async function install(project) {
   } catch {
     throw new Error('请先在终端运行 codex login 并完成账号登录。');
   }
-  const installDir = await installPlugin(codex);
+  const initial = await readBridgeStatus();
+  assertRestartable(initial, '企微还有任务，请在任务结束后更新后台服务。');
+  const previousPlugin = pluginRegistration(codex);
+  const installDir = await installPlugin(codex, previousPlugin);
 
   const manager = join(installDir, pluginName, 'runtime', 'manage.mjs');
   const manage = (...args) => run(process.execPath, [manager, ...args]);
-  let status = await readBridgeStatus();
-  const previous = await readJson(configFile, null);
-  if (!status && previous) {
-    manage('stop');
-    execFileSync(process.execPath, [manager, 'configure-stdin'], {
-      input: JSON.stringify(previous), encoding: 'utf8', windowsHide: true,
-      stdio: ['pipe', 'pipe', 'inherit'],
-    });
-    for (let attempt = 0; attempt < 60 && !status; attempt++) {
-      await pause(300);
-      status = await readBridgeStatus();
+  let backendUpdated = false;
+  try {
+    let status = await readBridgeStatus();
+    const previous = await readJson(configFile, null);
+    if (!status && previous) {
+      manage('stop');
+      execFileSync(process.execPath, [manager, 'configure-stdin'], {
+        input: JSON.stringify(previous), encoding: 'utf8', windowsHide: true,
+        stdio: ['pipe', 'pipe', 'inherit'],
+      });
+      for (let attempt = 0; attempt < 60 && !status; attempt++) {
+        await pause(300);
+        status = await readBridgeStatus();
+      }
+      if (!status) throw new Error('企微后台未就绪，请查看 bridge.log。');
     }
-    if (!status) throw new Error('企微后台未就绪，请查看 bridge.log。');
-  }
-  if (status) {
-    manage('update-bridge');
-    manage('status');
-    if (!status.paired) manage('pair');
-  } else {
-    const workspace = project ? resolve(project) : join(installParent, 'workspace');
-    if (!project) await mkdir(workspace, { recursive: true });
-    manage('setup', workspace);
+    if (status) {
+      manage('update-bridge');
+      backendUpdated = true;
+      manage('status');
+      if (!status.paired) manage('pair');
+    } else {
+      const workspace = project ? resolve(project) : join(installParent, 'workspace');
+      if (!project) await mkdir(workspace, { recursive: true });
+      manage('setup', workspace);
+      backendUpdated = true;
+    }
+  } catch (error) {
+    if (!backendUpdated) {
+      try { restorePlugin(codex, previousPlugin); }
+      catch (cause) { throw new Error('后台更新未完成，旧插件注册也未能恢复，请重新运行安装程序。', { cause }); }
+    }
+    throw error;
   }
   console.log('请完全退出并重新打开 Codex，然后在插件设置里查找「企微 Codex」。');
 }

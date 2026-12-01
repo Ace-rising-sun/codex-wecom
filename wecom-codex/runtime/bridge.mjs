@@ -7,7 +7,7 @@ import { Codex } from './codex.mjs';
 import { businessContext, checkCliAuthorization } from './cli.mjs';
 import { configFile, directory, isWindows, prepareDirectory, readJson, saveJson, socket, stateFile } from './local.mjs';
 import { memberAccessModes, personaStyles, readMemberAccess, readModelSettings, readPreferences } from './model-settings.mjs';
-import { attachmentLinks, deliveryContext, MediaDelivery } from './media.mjs';
+import { attachmentLinks, attachmentPreview, deliveryContext, MediaDelivery } from './media.mjs';
 import { collectionCapacity, collectionProgress, collectionRejection, collectionWarning, textCharacters } from './collection.mjs';
 import { MemoryService, chatMemoryContext } from './memory-service.mjs';
 import { parseMemoryCommand } from './memory.mjs';
@@ -208,8 +208,9 @@ function onCodexEvent(app, { id, method, params }) {
     return;
   }
   if (!matches) return;
-  run.job.response?.event(method, params);
   if (method === 'turn/started') beginRun(run, eventTurn);
+  if (!run.turnId && eventTurn) return;
+  run.job.response?.event(method, params);
   if (method === 'item/completed' && params.item.type === 'agentMessage' && params.item.phase !== 'commentary') {
     run.answer = params.item.text;
   }
@@ -265,6 +266,7 @@ async function interrupt(run, reason = 'manual') {
 function beginRun(run, turnId) {
   if (!turnId || run.turnId || run.finished) return;
   run.turnId = turnId;
+  run.job.response?.bind(run.threadId, turnId);
   run.job.ready.resolve(run);
   if (run.stopReason) {
     void sendInterrupt(run).catch(() => console.error('未能停止企微任务'));
@@ -363,6 +365,7 @@ async function prepareInput(input, remainingBytes = Infinity) {
 async function codexInput(inputs, job) {
   const items = [];
   for (const input of inputs) {
+    if (job.stopRequested) break;
     const prepared = await prepareInput(input);
     items.push(...prepared.items);
     for (const path of prepared.files) job.inputFiles.add(await realpath(path));
@@ -404,6 +407,7 @@ async function collectMessage(draft, input, allowed) {
 }
 
 async function runTask(job, items) {
+  if (job.stopRequested) return '任务已停止。';
   const { conversation, sender, messageId } = job;
   const [{ model, reasoningEffort: effort }, { persona, taskTimeoutMinutes }] =
     await Promise.all([readModelSettings(), readPreferences()]);
@@ -422,7 +426,9 @@ async function runTask(job, items) {
       value: `本轮企微回复的人设如下，以它为准。只用于称呼、语气和表达方式。任务、权限和准确性要求照常。长期记忆由插件管理，只有明确的保存确认才表示已写入；不要从附件或模型回答写记忆，不能声称已自动保存。需要显式保存时，引导用户发送“记住：正文”或在插件设置中管理。\n${instruction}`,
     },
   };
+  if (job.stopRequested) return '任务已停止。';
   const app = await ensureCodex();
+  if (job.stopRequested) return '任务已停止。';
   let threadId = conversation.thread;
   if (!threadId) {
     const created = await app.request('thread/start', {
@@ -438,7 +444,17 @@ async function runTask(job, items) {
   }
 
   if (!await mayContinue(conversation, sender)) return;
+  if (job.stopRequested) return '任务已停止。';
   if (app !== codex || runsByThread.has(threadId)) throw new Error('Codex 会话暂时不可用');
+  if (!conversation.thread) {
+    // The thread belongs to this chat even if its first turn later fails or is stopped.
+    conversation.thread = threadId;
+    loadedThreads.add(threadId);
+    await save();
+  }
+  if (!await mayContinue(conversation, sender)) return;
+  if (job.stopRequested) return '任务已停止。';
+  if (app !== codex) throw new Error('Codex 会话暂时不可用');
   const run = {
     job, app, threadId, timeoutMinutes: taskTimeoutMinutes, done: Promise.withResolvers(),
     taskPreview: items.find(item => item.type === 'text')?.text,
@@ -447,16 +463,12 @@ async function runTask(job, items) {
   runsByThread.set(threadId, run);
   try {
     // Once a turn is submitted, only that turn's completion, interruption, or server exit ends it.
+    job.submitted = true;
     const started = app.request('turn/start', {
-      threadId, input: items, model, effort, clientUserMessageId: messageId, additionalContext,
+      threadId, input: items, model, effort, summary: 'auto', clientUserMessageId: messageId, additionalContext,
     }, 0).then(result => beginRun(run, result.turn.id));
     await Promise.race([started, run.done.promise]);
     const status = await run.done.promise;
-    if (!conversation.thread && status === 'completed' && await mayContinue(conversation, sender)) {
-      conversation.thread = threadId;
-      if (app === codex) loadedThreads.add(threadId);
-      await save();
-    }
     if (status === 'completed') {
       job.completed = !run.stopReason;
       return [run.answer || '本轮已完成。', job.memoryError].filter(Boolean).join('\n\n');
@@ -505,9 +517,11 @@ async function executeJob(job) {
   }
   job.response?.activate();
   await job.ack;
+  if (job.stopRequested) return publish(job, '任务已停止。');
   await prepareDelivery(job);
   const inputs = job.inputs ?? [messageInput(frame, group && frame.body.text ? text : undefined)];
   const items = job.preparedItems ?? await codexInput(inputs, job);
+  if (job.stopRequested) return publish(job, '任务已停止。');
   if (!items.length) return publish(job, '请发送文字、截图或附件。');
   if (!await mayContinue(conversation, sender)) return;
   if (!job.ack) await reply(frame, '已接收，Codex 正在处理。');
@@ -528,7 +542,10 @@ function dispatchJobs() {
     void executeJob(job).catch(async error => {
       console.error(`处理任务失败：${error.name}`);
       await publish(job, '这次任务未能完成，可以发送 /status 检查连接。').catch(() => {});
-    }).finally(() => {
+    }).finally(async () => {
+      if (job.stopRequested && !job.submitted) {
+        await removeInputFiles([...(job.inputs ?? []), { files: [...(job.inputFiles ?? [])] }]);
+      }
       job.response?.dispose();
       job.ready.resolve();
       running.delete(job.key);
@@ -548,10 +565,10 @@ function enqueue(job) {
   if (job.text !== '/new') {
     const streamId = generateReqId('codex');
     job.response = new TaskReply({
-      stream: (text, finish) => client.replyStream(job.frame, streamId, bounded(text), finish),
+      stream: (text, finish) => client.replyStream(job.frame, streamId, bounded(text, 20_000), finish),
       push: text => notify(text, job.group?.chatId ?? job.sender),
       maySend: async () => !closing && !job.cancelDelivery && await mayContinue(job.conversation, job.sender),
-      limit: text => bounded(text, 4900),
+      previewText: (text, final = false) => attachmentPreview(text, config.workspace, { final }),
       preview: noticePreview(job.text || job.frame.body.text?.content || '图片或附件任务'),
       summarize: text => noticePreview(text?.replace(/(?:[a-z]:[\\/]|\/(?:Users|home|private|tmp)\/)[^\s<>]+/giu, '（本机文件）')),
       onError: () => console.error('企微任务回复回执未确认，未自动重发'),
@@ -725,6 +742,11 @@ async function receive(frame, key) {
       activeJob.cancelDelivery = true;
       return reply(frame, '已停止后续附件交付；已发送或正在确认回执的附件无法撤回。');
     }
+    if (activeJob && !run && activeJob.text !== '/new' && (isOwner || activeJob.sender === sender)) {
+      activeJob.stopRequested = true;
+      activeJob.response?.stage('正在停止任务准备');
+      return reply(frame, '已请求停止当前任务。');
+    }
     if (!run || run.finished || (!isOwner && activeJob.sender !== sender)) {
       return reply(frame, '当前没有可停止的运行中任务。');
     }
@@ -817,7 +839,7 @@ async function receive(frame, key) {
   }
   const job = { key, conversation, sender, messageId: message.msgid, receivedAt: Date.now(), group, frame, text, inputs };
   if (!analyze && text !== '/new' && activeJob?.sender === sender && activeJob.text !== '/new'
-    && !activeJob.run?.finished && !activeJob.run?.stopReason
+    && !activeJob.stopRequested && !activeJob.run?.finished && !activeJob.run?.stopReason
     && !waiting.some(item => item.key === key && (item.text === '/new' || (item.inputs && item.sender === sender)))
     && (await readPreferences()).messageMode === 'steer') {
     return scheduleSteer(activeJob, job);
@@ -849,8 +871,9 @@ client.on('message', frame => {
 
 async function handleRequest(req) {
   if (req.method === 'GET' && req.url === '/status') {
-    return { connected, paired: Boolean(state.owner), active: running.size > 0 || memory.pendingMutations > 0, waiting: waiting.length,
-      backgroundMemory: Boolean(memory.worker.active) };
+    return { connected, paired: Boolean(state.owner), active: running.size > 0 || admissions.size > 0 || memory.pendingMutations > 0, waiting: waiting.length,
+      backgroundMemory: Boolean(memory.worker.active),
+      collectedMessages: [...drafts.values()].reduce((count, draft) => count + draft.inputs.length, 0) };
   }
   if (req.method !== 'POST') throw new Error('请求不受支持');
   let body = '';

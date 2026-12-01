@@ -72,3 +72,10 @@ export async function readBridgeStatus() {
     throw error;
   }
 }
+
+export function assertRestartable(status, busyMessage) {
+  if (status?.collectedMessages > 0) {
+    throw new Error('企微还有未提交的收集材料，请先发送 /analyze 提交或 /discard 清空，再更新或保存连接配置。');
+  }
+  if (status?.active || status?.waiting > 0) throw new Error(busyMessage);
+}
