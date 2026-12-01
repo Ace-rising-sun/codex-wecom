@@ -103,7 +103,7 @@ const appServer = `  const { createInterface } = require('node:readline');
       clearInterval(timer);
       turns.delete(turnId);
       approvals.delete('approve-' + turnId);
-      if (status === 'completed') {
+      if (status === 'completed' && name !== 'commentary-only') {
         if (/deliver|整批独立执行/.test(name)) {
           const context = params.additionalContext['wecom-codex-delivery'].value;
           const root = JSON.parse(context.match(/本轮产物目录 (".*?")，/)[1]);
@@ -128,12 +128,23 @@ const appServer = `  const { createInterface } = require('node:readline');
       return send({ id: approvalId, method: 'item/commandExecution/requestApproval',
         params: { threadId, turnId, command: name } });
     }
+    if (name === 'commentary-only') {
+      send({ method: 'item/started', params: { threadId, turnId, item: { id: 'c-' + turnId, type: 'agentMessage', phase: 'commentary', text: '' } } });
+      send({ method: 'item/completed', params: { threadId, turnId, item: { id: 'c-' + turnId, type: 'agentMessage', text: '这段公开说明不能作为最终正文。' } } });
+      return finish();
+    }
     if (name.startsWith('hold-stream-')) {
       if (params.summary !== 'auto') throw Error('Public summaries were not requested');
       const context = params.additionalContext['wecom-codex-delivery'].value;
       const root = JSON.parse(context.match(/本轮产物目录 (".*?")，/)[1]);
       send({ method: 'item/reasoning/textDelta', params: { threadId, turnId, itemId: 'r-' + turnId, delta: 'RAW_REASONING_SENTINEL' } });
-      send({ method: 'item/reasoning/summaryTextDelta', params: { threadId, turnId, itemId: 'r-' + turnId, summaryIndex: 0, delta: '资料已核对：' + name } });
+      send({ method: 'item/started', params: { threadId, turnId, item: { id: 'r-' + turnId, type: 'reasoning', summary: [] } } });
+      send({ method: 'item/reasoning/summaryTextDelta', params: { threadId, turnId, itemId: 'r-' + turnId, summaryIndex: 0, delta: '**Reviewing participant snippet**' } });
+      send({ method: 'item/completed', params: { threadId, turnId, item: { id: 'r-' + turnId, type: 'reasoning', summary: ['**Reviewing participant snippet**'] } } });
+      send({ method: 'item/started', params: { threadId, turnId, item: { id: 'c-' + turnId, type: 'agentMessage', phase: 'commentary' } } });
+      send({ method: 'item/agentMessage/delta', params: { threadId, turnId, itemId: 'c-' + turnId, delta: '资料已核对：' + name + '\\n\\n已确认库更新与缓存生效是不同阶段。' } });
+      send({ method: 'item/completed', params: { threadId, turnId, item: { id: 'c-' + turnId, type: 'agentMessage', text: '资料已核对：' + name + '\\n\\n已确认库更新与缓存生效是不同阶段。' } } });
+      send({ method: 'item/completed', params: { threadId, turnId, item: { id: 'later-' + turnId, type: 'reasoning', summary: ['**Final inspection heading**'] } } });
       send({ method: 'item/started', params: { threadId, turnId, item: { id: 'answer-' + turnId, type: 'agentMessage', phase: 'final_answer', text: '' } } });
       send({ method: 'item/agentMessage/delta', params: { threadId, turnId: 'stale-turn', itemId: 'answer-' + turnId, delta: 'STALE_TURN_SENTINEL' } });
       send({ method: 'item/agentMessage/delta', params: { threadId, turnId, itemId: 'answer-' + turnId, delta: '正文提前出现：' + name + '\\n[报告](<' + join(root, name + '.txt') } });
@@ -325,6 +336,8 @@ test('enabled groups keep their own Codex threads, memory and delivery', { timeo
       const live = await waitFor(event => event.type === 'reply' && event.id === id && !event.finish && event.text.includes('正文提前出现：'));
       assert.equal(live.to, recipient); assert.match(live.text, /^<think>[\s\S]*?<\/think>\n\n正文提前出现：/u);
       assert.ok(live.text.includes('资料已核对：' + name));
+      assert.ok(live.text.includes('已确认库更新与缓存生效是不同阶段。'));
+      assert.ok(!live.text.includes('Reviewing') && !live.text.includes('Final inspection'));
       assert.ok(events.filter(event => event.type === 'reply' && event.id === id).every(event => !event.text.includes(home)));
       await release(name);
       const final = await waitFor(event => isDelivery(event) && event.id === id);
@@ -333,6 +346,9 @@ test('enabled groups keep their own Codex threads, memory and delivery', { timeo
       await waitFor(event => event.type === 'media' && event.to === recipient && event.kind === 'file' && event.media === name + '.txt');
     }
     assert.ok(events.every(event => !event.text?.includes('RAW_REASONING_SENTINEL') && !event.text?.includes('STALE_TURN_SENTINEL')));
+    send('commentary-only-result', 'commentary-only');
+    const onlyProgress = await waitFor(event => isDelivery(event) && event.id === 'commentary-only-result');
+    assert.equal(answer(onlyProgress), '本轮已完成。');
     const deliveryContext = JSON.parse(await readFile(join(home, 'last-turn-context.json'), 'utf8'))['wecom-codex-delivery'];
     assert.match(deliveryContext.value, /不调用 wecom-cli/u);
     assert.match(deliveryContext.value, /已有|本轮|Markdown/u);

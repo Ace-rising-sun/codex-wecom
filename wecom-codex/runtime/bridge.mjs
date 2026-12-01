@@ -211,7 +211,7 @@ function onCodexEvent(app, { id, method, params }) {
   if (method === 'turn/started') beginRun(run, eventTurn);
   if (!run.turnId && eventTurn) return;
   run.job.response?.event(method, params);
-  if (method === 'item/completed' && params.item.type === 'agentMessage' && params.item.phase !== 'commentary') {
+  if (method === 'item/completed' && run.job.response?.isAnswer(params.item)) {
     run.answer = params.item.text;
   }
   if (method === 'turn/completed') finishRun(run, params.turn.status);
@@ -570,7 +570,6 @@ function enqueue(job) {
       maySend: async () => !closing && !job.cancelDelivery && await mayContinue(job.conversation, job.sender),
       previewText: (text, final = false) => attachmentPreview(text, config.workspace, { final }),
       preview: noticePreview(job.text || job.frame.body.text?.content || '图片或附件任务'),
-      summarize: text => noticePreview(text?.replace(/(?:[a-z]:[\\/]|\/(?:Users|home|private|tmp)\/)[^\s<>]+/giu, '（本机文件）')),
       onError: () => console.error('企微任务回复回执未确认，未自动重发'),
     });
     job.ack = job.response.start(running.has(job.key) || running.size >= concurrentTasks);
