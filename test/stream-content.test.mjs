@@ -20,7 +20,7 @@ test('literal thinking tags cannot inject or close the native process lane', () 
 test('UTF-8 budgets preserve answer, closing tags and duration ahead of lengthy process text', () => {
   const footer = '⏱ 耗时：1 分 23 秒';
   for (const maxBytes of [256, 5500, 20_000]) {
-    const value = streamContent({ process: '过程🐶'.repeat(1500), text: '答复🧑‍💻'.repeat(6000), footer, finish: true, maxBytes });
+    const value = streamContent({ process: '已核对资料。🐶\n\n'.repeat(1500), text: '答复🧑‍💻'.repeat(6000), footer, finish: true, maxBytes });
     assert.ok(Buffer.byteLength(value) <= maxBytes);
     assert.match(value, /^<think>[\s\S]*?<\/think>\n\n答复/u);
     assert.ok(value.endsWith(footer)); assert.ok(!value.includes('\uFFFD'));

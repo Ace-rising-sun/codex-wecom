@@ -9,7 +9,7 @@ import { readAppView } from './app-view.mjs';
 import { efforts, maxTaskTimeoutMinutes, memberAccessModes, messageModes, personaLimit, personaStyles, readMemberAccess, readModelSettings,
   readPreferences, updateMemberAccess, updateModelSettings, updatePreferences } from './model-settings.mjs';
 
-const serverInfo = { name: 'wecom-settings', version: '0.13.0' };
+const serverInfo = { name: 'wecom-settings', version: '0.13.1' };
 const resourceUri = 'ui://wecom-codex/settings';
 const resource = { uri: resourceUri, name: '企微 Codex 设置', mimeType: 'text/html;profile=mcp-app' };
 const historyUri = 'ui://wecom-codex/history';

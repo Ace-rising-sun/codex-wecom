@@ -1,4 +1,4 @@
-import { clipUtf8, escapeThinkTags, streamContent } from './stream-content.mjs';
+import { clipUtf8, escapeThinkTags, fitProcessText, publicProcessText, streamContent } from './stream-content.mjs';
 
 export function elapsedText(milliseconds) {
   const seconds = Math.max(0, Math.floor(milliseconds / 1000));
@@ -17,12 +17,12 @@ const stages = {
 
 // A task owns its callback, stream and model item state; no lane is shared across chats.
 export class TaskReply {
-  constructor({ stream, push, maySend, preview, summarize, previewText = text => text,
+  constructor({ stream, push, maySend, preview, summarize = publicProcessText, previewText = text => text,
     limit = text => text, now = Date.now, onError = () => {} }) {
     Object.assign(this, { stream, push, maySend, preview, summarize, previewText, limit, now, onError });
     this.createdAt = now(); this.lastSentAt = -Infinity;
     this.phase = '正在准备任务'; this.queue = Promise.resolve();
-    this.items = new Map(); this.steps = []; this.body = ''; this.revision = 0;
+    this.items = new Map(); this.body = ''; this.revision = 0;
   }
 
   serial(operation) {
@@ -49,14 +49,11 @@ export class TaskReply {
 
   bind(threadId, turnId) { this.threadId = threadId; this.turnId = turnId; }
 
-  activate() { this.startedAt ??= this.now(); this.stage('正在准备任务', false); }
+  activate() { this.startedAt ??= this.now(); this.stage('正在准备任务'); }
 
-  stage(text, record = true) {
+  stage(text) {
     if (this.finishing || this.disposed) return;
     this.phase = text; this.revision++;
-    if (record && text && this.steps.at(-1) !== text) {
-      this.steps = [...this.steps.slice(-3), text]; this.meaningful = true;
-    }
   }
 
   event(method, params) {
@@ -65,7 +62,7 @@ export class TaskReply {
     if ((this.threadId && params.threadId && this.threadId !== params.threadId)
       || (this.turnId && turnId && this.turnId !== turnId)) return;
     const item = params.item;
-    if (method === 'turn/started') { this.stage('正在处理任务', false); return; }
+    if (method === 'turn/started') { this.stage('正在处理任务'); return; }
     if ((method === 'item/started' || method === 'item/completed') && stages[item?.type]) {
       this.stage(stages[item.type][method === 'item/started' ? 0 : 1]); return;
     }
@@ -81,31 +78,38 @@ export class TaskReply {
       entry = { text: '', parts: new Map() }; this.items.set(id, entry);
     }
     if (item) {
-      entry.type = item.type; entry.phase = item.phase;
-      if (typeof item.text === 'string') entry.text = clipUtf8(item.text, 32_000, '');
+      entry.type = item.type;
+      // Older completion snapshots can omit phase; keep the already-known lane.
+      if (item.phase != null) entry.phase = item.phase;
+      if (typeof item.text === 'string' && (method === 'item/completed' || item.text || !entry.text)) {
+        entry.text = clipUtf8(item.text, 32_000, '');
+      }
       if (item.type === 'reasoning' && Array.isArray(item.summary)) {
-        this.explanation = item.summary.filter(text => typeof text === 'string' && text.trim()).slice(-1)[0] ?? this.explanation;
+        entry.summary = item.summary.filter(text => typeof text === 'string' && text.trim()).slice(-8);
+        entry.summaryComplete = method === 'item/completed';
       }
     }
     if (method === 'item/reasoning/summaryTextDelta' && typeof params.delta === 'string') {
       const index = params.summaryIndex;
       if (!Number.isSafeInteger(index) || index < 0) return;
       entry.parts.set(index, clipUtf8((entry.parts.get(index) ?? '') + params.delta, 6000, ''));
-      if (entry.parts.size > 4) entry.parts.delete(entry.parts.keys().next().value);
-      this.explanation = entry.parts.get(index);
+      if (entry.parts.size > 8) entry.parts.delete(entry.parts.keys().next().value);
     } else if (method === 'item/agentMessage/delta' && typeof params.delta === 'string') {
       entry.text = clipUtf8(entry.text + params.delta, 32_000, '');
     }
     if (entry.type === 'agentMessage') {
-      if (entry.phase === 'commentary') this.explanation = entry.text;
-      else if (entry.phase === 'final_answer' || (method === 'item/completed' && entry.phase == null)) {
+      if (entry.phase === 'final_answer' || (method === 'item/completed' && entry.phase == null)) {
         this.body = entry.text;
-        this.stage('正在整理回复', false);
+        this.stage('正在整理回复');
       }
     }
-    if (this.explanation?.trim()) this.meaningful = true;
     if (method === 'item/completed') entry.completed = true;
     this.revision++;
+  }
+
+  isAnswer(item) {
+    const phase = item.phase ?? this.items.get(item.id)?.phase;
+    return item.type === 'agentMessage' && (phase === 'final_answer' || phase == null);
   }
 
   status() {
@@ -114,12 +118,30 @@ export class TaskReply {
       : `${this.phase}\n已处理 ${elapsedText(this.now() - this.startedAt)}`;
   }
 
+  notes() {
+    const notes = [], seen = new Set();
+    const normalize = text => text.replace(/\s+/gu, ' ').trim();
+    const answer = this.finalBody && normalize(this.finalBody);
+    for (const entry of this.items.values()) {
+      let raw;
+      if (entry.type === 'agentMessage' && entry.phase === 'commentary') raw = entry.text;
+      else if (entry.type === 'reasoning' || entry.parts.size) {
+        const parts = [...entry.parts.entries()].sort((a, b) => a[0] - b[0]).map(([, text]) => text);
+        raw = (entry.summaryComplete ? entry.summary : parts.length ? parts : entry.summary ?? []).join('\n\n');
+      }
+      if (!raw) continue;
+      for (const text of this.summarize(raw).split(/\n[\t ]*\n/gu)) {
+        const key = normalize(text);
+        if (!key || key === answer || seen.has(key)) continue;
+        seen.add(key); notes.push(text);
+      }
+    }
+    return notes;
+  }
+
   process(finish) {
-    if (finish && !this.meaningful) return '';
-    const explanation = this.explanation ? this.summarize(this.explanation) : '';
-    const steps = this.steps.filter((text, index) => finish || index < this.steps.length - 1 || text !== this.phase)
-      .map(text => '· ' + text).join('\n');
-    return [explanation, steps, finish ? '本轮已结束' : this.status()].filter(Boolean).join('\n\n');
+    const notes = this.notes();
+    return fitProcessText([...notes, ...(finish ? [] : [this.status()])].join('\n\n'));
   }
 
   content(finish, text = this.body, footer = '', ended = finish) {
@@ -145,8 +167,14 @@ export class TaskReply {
         this.lastSentAt = this.now();
         if (!this.detached && this.now() - this.createdAt >= 5 * 60_000) {
           this.detached = true;
+          this.detachedNote = this.notes().at(-1);
           await this.stream(this.content(true, this.body, '任务仍在进行，后续进度和结果会另行发送。', false), true);
-        } else if (this.detached) await this.push(this.quoted(this.status()));
+        } else if (this.detached) {
+          const note = this.notes().at(-1);
+          const update = note && note !== this.detachedNote ? fitProcessText(note, 1400) : '';
+          await this.push(this.quoted([update, this.status()].filter(Boolean).join('\n\n')));
+          this.detachedNote = note;
+        }
         else await this.stream(this.content(false), false);
         this.lastRevision = revision;
       } catch (error) {
@@ -165,6 +193,7 @@ export class TaskReply {
     const wait = this.startedAt === undefined ? 0 : this.startedAt - this.createdAt;
     const footer = `⏱ 耗时：${elapsed}${wait >= 1000 ? `（另排队 ${elapsedText(wait)}）` : ''}`;
     text = this.limit(this.previewText(text, true));
+    this.finalBody = text;
     return this.serial(async () => {
       if (!await this.maySend() || this.disposed) return this.dispose();
       if (this.now() - this.createdAt >= 6 * 60_000) this.detached = true;

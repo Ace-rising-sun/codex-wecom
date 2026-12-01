@@ -1,6 +1,6 @@
 {
   "name": "wecom-codex",
-  "version": "0.13.0",
+  "version": "0.13.1",
   "description": "从企微使用本机 Codex，管理助手记忆并接收任务提醒。",
   "author": { "name": "Ace" },
   "skills": "./skills/",

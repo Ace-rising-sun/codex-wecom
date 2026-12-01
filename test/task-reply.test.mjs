@@ -10,7 +10,7 @@ function fixture(t, overrides = {}) {
   const response = new TaskReply({
     stream: async (text, finish) => { events.push({ kind: 'stream', text, finish }); },
     push: async text => { events.push({ kind: 'push', text }); },
-    maySend: async () => true, preview: '总结这份报告', summarize: text => text,
+    maySend: async () => true, preview: '总结这份报告',
     now: () => time, onError: error => errors.push(error), ...overrides,
   });
   t.after(() => response.dispose());
@@ -28,7 +28,7 @@ test('queued and running time are separate; one stream ends with the answer and 
   assert.match(f.events.at(-1).text, /正在查询资料\n已处理 不足 1 秒/u);
   f.at(88_000); await f.response.finish('报告已完成');
   assert.deepEqual(f.events.at(-1), { kind: 'stream', finish: true,
-    text: '<think>· 正在查询资料\n\n本轮已结束</think>\n\n报告已完成\n\n⏱ 耗时：1 分 3 秒（另排队 25 秒）' });
+    text: '报告已完成\n\n⏱ 耗时：1 分 3 秒（另排队 25 秒）' });
   await f.response.finish('重复完成'); await f.response.refresh();
   assert.equal(f.events.filter(event => event.finish).length, 1);
 });
