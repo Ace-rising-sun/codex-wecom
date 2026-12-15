@@ -61,6 +61,12 @@
     .subsection { border-top: 1px solid var(--line); padding-top: 16px; margin-top: 20px; }
     .subsection > summary { cursor: pointer; font-weight: 550; margin-bottom: 12px; }
     .empty-state { padding: 24px 12px; text-align: center; color: var(--muted); border: 1px dashed var(--line); border-radius: 9px; }
+    #office-items > div { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--line); }
+    #office-items strong { font-size: 13px; font-weight: 500; color: var(--muted); }
+    #office-items [data-state="expired"] { color: #cf6442; }
+    #office-items [data-state="available"] { color: var(--accent); }
+    #office-form, #sharing-group label, #office-time { margin-top: 14px; }
+    #sharing-group p { overflow-wrap: anywhere; }
     .memory-list:empty { display: none; }
     @media(max-width: 480px) { main { padding: 16px; } .field-grid { grid-template-columns: 1fr; } .page-header { flex-direction: column; gap: 10px; } }
     @media(prefers-reduced-motion: no-preference) { button, summary { transition: background-color 120ms ease; } }
@@ -170,11 +176,34 @@
 </form></div>
     </details>
     <details class="group" id="office-group">
-      <summary><span class="summary-copy"><strong>企微办公能力</strong><span class="summary-note" id="office-summary">正在读取…</span></span><span class="dirty-label">未保存</span></summary>
-      <div class="group-content"><p>已集成待办、日程、会议、文档、表格、邮件、微盘和通讯录等工具。保存“企微机器人”中的 ID 和密钥后，办公能力自动连接。</p>
-      <button id="cli-refresh" type="button">检查授权</button>
-      <output id="cli-status" aria-live="polite"></output>
-      <p>后台每天自动换取令牌并检查连接。业务权限有效期由企微控制，各项权限以授权页面和实际调用结果为准。</p></div>
+      <summary><span class="summary-copy"><strong>办公授权</strong><span class="summary-note" id="office-summary">正在读取…</span></span><span class="dirty-label">未保存</span></summary>
+      <div class="group-content">
+        <div class="actions"><strong>CLI 连接</strong><button id="cli-refresh" class="secondary" type="button">刷新令牌</button></div>
+        <output id="cli-status" aria-live="polite"></output>
+        <p class="hint">访问令牌每天自动刷新。业务权限到期后，请在企微机器人的「可使用权限」中手动续期。</p>
+        <div class="subsection">
+          <div class="actions"><strong>业务权限</strong><button id="office-check" type="button" disabled>检查业务权限</button></div>
+          <div id="office-items"></div>
+          <p id="office-time" class="hint"></p>
+          <p class="hint">只验证下列查询，不代表写入或发送权限。企微未提供到期时间，检查不会延长授权。</p>
+          <form id="office-form">
+            <label class="switch">每天自动检查业务权限<input id="office-auto" type="checkbox" disabled></label>
+            <label class="switch">过期时私聊提醒我<input id="office-alert" type="checkbox" disabled></label>
+            <div class="actions"><button id="office-save" disabled>保存</button><output id="office-status" aria-live="polite"></output></div>
+          </form>
+        </div>
+      </div>
+    </details>
+    <details class="group" id="sharing-group">
+      <summary><span class="summary-copy"><strong>本机工具共享</strong><span class="summary-note" id="sharing-summary">正在读取…</span></span></summary>
+      <div class="group-content">
+        <p class="hint">共用当前机器人的办公账号和权限。关闭入口不会撤销授权。</p>
+        <label class="switch">全局命令 wecom-cli<input id="share-command" type="checkbox" disabled></label>
+        <p class="hint" id="share-command-info"></p>
+        <label class="switch">DeepSeek Harness 技能<input id="share-dsh" type="checkbox" disabled></label>
+        <p class="hint" id="share-dsh-info"></p>
+        <output id="sharing-status" aria-live="polite"></output>
+      </div>
     </details>
   </main>
 <script id="app-layout"></script>
@@ -395,6 +424,89 @@
       setDisabled(element('memory-config-save'), !botReady || !savedValues);
     }
 
+    function renderOffice(office, reset = false) {
+      if (!office) return;
+      const labels = { available: '查询正常', denied: '未授权', expired: '已过期', unknown: '未确认' };
+      const list = element('office-items');
+      list.replaceChildren();
+      for (const item of office.items) {
+        const row = document.createElement('div');
+        const name = document.createElement('span');
+        const status = document.createElement('strong');
+        name.textContent = item.label;
+        status.textContent = office.checkedAt ? labels[item.state] : '未检查';
+        status.dataset.state = item.state;
+        row.append(name, status); list.append(row);
+      }
+      const expired = office.items.filter(item => item.state === 'expired').length;
+      element('office-summary').textContent = expired ? expired + ' 项已过期 · 请在企微续期'
+        : office.checkedAt ? office.items.filter(item => item.state === 'available').length + ' / ' + office.items.length + ' 项查询正常'
+        : '业务权限尚未检查';
+      element('office-time').textContent = office.checkedAt ? '上次检查 ' + new Date(office.checkedAt).toLocaleString() : '';
+      if (reset || !element('office-form').dataset.dirty) {
+        element('office-auto').checked = office.automatic;
+        element('office-alert').checked = office.reminders;
+      }
+      for (const id of ['office-check','office-auto','office-alert','office-save']) setDisabled(element(id), false);
+    }
+
+    function renderSharing(state) {
+      if (!state) return;
+      const active = [];
+      for (const kind of ['command', 'dsh']) {
+        const item = state[kind];
+        const input = element('share-' + kind);
+        input.checked = item.count > 0;
+        input.indeterminate = item.count > 0 && item.count < item.total;
+        if (input.checked) active.push(kind === 'command' ? '全局命令' : item.count + ' 个 DSH 技能');
+        const missing = kind === 'dsh' && !state.dshInstalled;
+        setDisabled(input, !state.ready || (!item.count && (missing || item.conflict)));
+        element('share-' + kind + '-info').textContent = !state.ready ? '请先配置机器人后台。'
+          : item.conflict ? '存在同名或已修改的入口，插件会保留这些文件。'
+          : missing ? '请先启动一次 DeepSeek Harness。'
+          : input.indeterminate || item.outdated ? '入口不完整或已更新，请关闭后重新开启。'
+          : kind === 'dsh' ? '共享 ' + item.total + ' 个办公技能。开启后在 DSH 新对话中使用，无需开启全局命令。'
+          : '当前用户的命令目录为 ' + state.bin + '。' + (state.onPath ? '' : '如果新终端找不到命令，请将此目录加入 PATH。');
+      }
+      element('sharing-summary').textContent = active.join(' · ') || '未开启';
+    }
+
+    for (const kind of ['command', 'dsh']) {
+      const input = element('share-' + kind);
+      input.onchange = async () => {
+        const enabled = input.checked;
+        const unlock = lockControls(element('sharing-group'));
+        const status = element('sharing-status');
+        status.textContent = '正在更新…';
+        try {
+          renderSharing(await tool('wecom.sharing.change', { kind, enabled }));
+          status.textContent = enabled ? '已开启，请在新终端或新对话中使用。' : '已关闭。';
+        } catch (error) {
+          input.checked = !enabled;
+          status.textContent = error.message;
+          try { renderSharing((await tool('wecom.cli.status')).sharing); }
+          catch { status.textContent += ' 请重新打开设置核对。'; }
+        } finally { unlock(); }
+      };
+    }
+
+    async function updateOffice(save) {
+      const unlock = lockControls(element('office-group'));
+      const output = element('office-status');
+      output.textContent = save ? '正在保存…' : '正在检查…';
+      try {
+        const office = save ? await tool('wecom.office.configure', {
+          automatic: element('office-auto').checked, reminders: element('office-alert').checked,
+        }) : await tool('wecom.office.check');
+        renderOffice(office, save);
+        if (save) markSaved('office-form');
+        output.textContent = save ? '已保存。' : '检查完成。';
+      } catch (error) { output.textContent = error.message; }
+      finally { unlock(); }
+    }
+    element('office-form').onsubmit = event => { event.preventDefault(); return updateOffice(true); };
+    element('office-check').onclick = () => updateOffice(false);
+
     let cliPoll;
     async function loadCli() {
       const state = await tool('wecom.cli.status');
@@ -413,7 +525,10 @@
         : state.authorized ? (state.health?.state === 'available' ? '已自动连接。' : '已保存办公令牌。') + checked
         : checked || '在“企微机器人”中保存 ID 和密钥后自动连接。';
       element('office-summary').textContent = state.renewing ? '正在连接…' : state.health?.state === 'available'
-        ? '办公接口可用 · 每日自动检查' : state.authorized ? '已配置 · 可展开检查权限' : '等待配置机器人';
+        ? '身份已连接 · 业务权限待查' : state.authorized ? '已配置 · 可展开检查权限' : '等待配置机器人';
+      renderOffice(state.office);
+      renderSharing(state.sharing);
+      if (!state.authorized || state.health?.state !== 'available') element('office-summary').textContent = state.authorized ? '请检查 CLI 连接' : '等待连接机器人';
       clearTimeout(cliPoll);
       if (state.renewing) cliPoll = setTimeout(() => {
         loadCli().catch(error => { element('cli-status').textContent = error.message; });

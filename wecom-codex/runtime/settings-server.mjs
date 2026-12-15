@@ -2,6 +2,8 @@ import { constants, generateKeyPairSync, privateDecrypt, randomUUID } from 'node
 import { createInterface } from 'node:readline';
 import { configureBot, readBotSettings } from './bot-settings.mjs';
 import { checkCliAuthorization, cliStatus } from './cli.mjs';
+import { officeStatus } from './office.mjs';
+import { sharingStatus, changeSharing } from './sharing.mjs';
 import { listHistory, openHistoryThread } from './history.mjs';
 import { collectionFields } from './collection.mjs';
 import { control, readBridgeStatus } from './local.mjs';
@@ -9,7 +11,7 @@ import { readAppView } from './app-view.mjs';
 import { efforts, maxTaskTimeoutMinutes, memberAccessModes, messageModes, personaLimit, personaStyles, readMemberAccess, readModelSettings,
   readPreferences, updateMemberAccess, updateModelSettings, updatePreferences } from './model-settings.mjs';
 
-const serverInfo = { name: 'wecom-settings', version: '0.13.1' };
+const serverInfo = { name: 'wecom-settings', version: '0.14.0' };
 const resourceUri = 'ui://wecom-codex/settings';
 const resource = { uri: resourceUri, name: '企微 Codex 设置', mimeType: 'text/html;profile=mcp-app' };
 const historyUri = 'ui://wecom-codex/history';
@@ -38,6 +40,13 @@ const fields = {
 };
 const appOnly = { ui: { visibility: ['app'] } };
 const tools = [
+  { name: 'wecom.sharing.change', title: '管理本机命令和 DSH 技能', inputSchema: {
+    ...object({ kind: { enum: ['command', 'dsh'], type: 'string' }, enabled: { type: 'boolean' } }),
+    required: ['kind', 'enabled'] }, _meta: appOnly },
+  { name: 'wecom.office.configure', title: '设置办公权限检查和提醒', inputSchema: {
+    ...object({ automatic: { type: 'boolean' }, reminders: { type: 'boolean' } }),
+    required: ['automatic', 'reminders'] }, _meta: appOnly },
+  { name: 'wecom.office.check', title: '检查业务权限', inputSchema: object({}), _meta: appOnly },
   { name: 'wecom.memory.list', title: '读取助手记忆', inputSchema: object({ contextKey: { type: 'string', pattern: '^[a-f0-9]{64}$' } }),
     annotations: { readOnlyHint: true }, _meta: appOnly },
   { name: 'wecom.memory.export', title: '导出助手记忆', inputSchema: object({ contextKey: { type: 'string', pattern: '^[a-f0-9]{64}$' },
@@ -171,7 +180,10 @@ async function callTool(name, args) {
     case 'wecom.memory.list': return memoryControl('/memory/list', args);
     case 'wecom.memory.export': return memoryControl('/memory/export', args);
     case 'wecom.memory.change': return memoryControl('/memory/change', args);
-    case 'wecom.cli.status': return cliStatus();
+    case 'wecom.sharing.change': return changeSharing(args);
+    case 'wecom.office.configure': return control('/office/settings', args, 40_000);
+    case 'wecom.office.check': return control('/office/check', {}, 40_000);
+    case 'wecom.cli.status': return { ...await cliStatus(), office: await officeStatus(), sharing: sharingStatus() };
     case 'wecom.cli.check': await checkCliAuthorization({ force: true }); return cliStatus();
     case nativeSettings.readTool: return {
       schema: { type: 'object', properties: {} }, values: {},

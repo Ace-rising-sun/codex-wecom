@@ -48,7 +48,7 @@ test('the settings server supports modern discovery and legacy initialization', 
   ]);
   const resource = replies.find(reply => reply.id === 4).result.contents[0];
   const groups = [...resource.text.matchAll(/<details class="group"[^>]*>/gu)];
-  assert.equal(groups.length, 8);
+  assert.equal(groups.length, 9);
   assert.ok(groups.every(match => !/\bopen(?:\s|=|>)/u.test(match[0])));
   assert.ok(tools.some(tool => tool.name === 'wecom.memory.list' && tool.annotations.readOnlyHint));
   assert.ok(tools.find(tool => tool.name === 'wecom.memory.change').inputSchema.required.includes('expectedWorkspace'));
