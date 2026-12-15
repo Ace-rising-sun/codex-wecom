@@ -177,3 +177,25 @@ test('memory editor starts collapsed, opens for edits and closes after cancel or
   f.respond(await f.next('wecom.memory.change'), { message: '已保存' }); f.respond(await f.next('wecom.memory.list'), data); await saving;
   assert.equal(editor.open, false); assert.equal(f.get('memory-editor-title').textContent, '添加一条记忆');
 });
+
+test('office status distinguishes identity from capability and keeps changed options during a check', async t => {
+  const f = fixture(t);
+  const state = { automatic:true, reminders:false, checkedAt:100, items:[{label:'消息会话',state:'expired'}] };
+  const loading = f.run('loadCli()');
+  f.respond(await f.next('wecom.cli.status'), { ...office, office:state });
+  await loading;
+  assert.match(f.get('office-summary').textContent, /1 项已过期/);
+  f.get('office-alert').checked = true;
+  f.type('office-alert', 'on');
+  const checking = f.get('office-check').onclick();
+  f.respond(await f.next('wecom.office.check'), { ...state, items:[{label:'消息会话',state:'available'}] });
+  await checking;
+  assert.equal(f.get('office-alert').checked,true);
+  assert.match(f.get('office-summary').textContent,/查询正常/);
+  const saving = f.submit('office-form');
+  const request = await f.next('wecom.office.configure');
+  assert.equal(request.params.arguments.reminders,true);
+  f.respond(request, {...state,reminders:true});
+  await saving;
+  assert.equal(f.get('office-form').dataset.dirty,undefined);
+});

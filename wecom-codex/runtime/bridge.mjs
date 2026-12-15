@@ -4,7 +4,7 @@ import { chmod, mkdir, open, readFile, realpath, rm, stat, writeFile } from 'nod
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { WSClient, generateReqId } from '@wecom/aibot-node-sdk';
 import { Codex } from './codex.mjs';
-import { businessContext, checkCliAuthorization } from './cli.mjs';
+import { businessContext } from './cli.mjs';
 import { configFile, directory, isWindows, prepareDirectory, readJson, saveJson, socket, stateFile } from './local.mjs';
 import { memberAccessModes, personaStyles, readMemberAccess, readModelSettings, readPreferences } from './model-settings.mjs';
 import { attachmentLinks, attachmentPreview, deliveryContext, MediaDelivery } from './media.mjs';
@@ -12,13 +12,11 @@ import { collectionCapacity, collectionProgress, collectionRejection, collection
 import { MemoryService, chatMemoryContext } from './memory-service.mjs';
 import { parseMemoryCommand } from './memory.mjs';
 import { listHistory } from './history.mjs';
+import { officeMonitor } from './office.mjs';
 import { TaskReply } from './task-reply.mjs';
 
 const config = await readJson(configFile);
 const officeContext = await businessContext();
-const checkOfficeAuthorization = () => checkCliAuthorization().catch(() => console.error('企微办公授权检查未完成'));
-void checkOfficeAuthorization();
-setInterval(checkOfficeAuthorization, 60 * 60_000).unref();
 if (isWindows && !/^[a-f0-9]{64}$/.test(config.controlKey ?? '')) {
   throw new Error('Windows 后台缺少本机连接密钥。请重新运行安装程序。');
 }
@@ -80,7 +78,10 @@ const client = new WSClient({
   maxAuthFailureAttempts: 2,
   logger: { debug() {}, info() {}, warn() {}, error() {} },
 });
-client.on('authenticated', () => { connected = true; console.error('企微长连接认证成功'); });
+const office = officeMonitor({ canNotify: () => connected && !closing && Boolean(state.owner), notify });
+const checkOffice = () => office.check().catch(() => console.error('企微办公授权检查未完成'));
+setInterval(checkOffice, 60 * 60_000).unref();
+client.on('authenticated', () => { connected = true; void checkOffice(); console.error('企微长连接认证成功'); });
 client.on('disconnected', () => { connected = false; });
 client.on('error', error => console.error(`企微连接事件：${error.name}`));
 
@@ -881,6 +882,8 @@ async function handleRequest(req) {
     if (Buffer.byteLength(body) > (req.url === '/memory/change' ? 8 * 1024 * 1024 : 256 * 1024)) throw new Error('本地请求过大');
   }
   const input = JSON.parse(body);
+  if (req.url === '/office/settings') return office.configure(input);
+  if (req.url === '/office/check') return office.check(true);
   if (req.url === '/memory/settings') return { memory: await memory.saveSettings(input) };
   if (req.url === '/memory/list') return memory.desktopList(input.contextKey);
   if (req.url === '/memory/export') return memory.export(await memory.desktopContext(input.contextKey), input.format);
@@ -936,6 +939,7 @@ const control = createServer((req, res) => {
 });
 await new Promise((resolve, reject) => control.once('error', reject).listen(socket, resolve));
 if (!isWindows) await chmod(socket, 0o600);
+void checkOffice();
 client.connect();
 process.on('SIGTERM', async () => {
   closing = true;
