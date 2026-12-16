@@ -52,6 +52,9 @@
     output { display: block; min-height: 18px; overflow-wrap: anywhere; white-space: pre-wrap; font-size: 12px; color: var(--muted); }
     output:empty { display: none; }
     [hidden] { display: none !important; }
+    #notice-options { display: grid; gap: 10px; }
+    #notice-range { display: grid; gap: 12px; grid-template-columns: repeat(2,minmax(0,1fr)); }
+    #notice-range input { min-width: 0; }
     .memory-toolbar { display: grid; gap: 12px; margin-bottom: 16px; }
     .memory-list { display: grid; gap: 10px; max-height: 360px; overflow: auto; margin: 12px 0 20px; }
     .memory-entry { padding: 13px; border: 1px solid var(--line); border-radius: 9px; }
@@ -132,6 +135,14 @@
         <textarea id="persona-instructions" rows="3" placeholder="例如：称呼我为搭档，先说结果，语气轻松，偶尔用表情。"></textarea>
       </label>
       <label class="switch">本机会话结束提醒<input id="local-notices" type="checkbox" role="switch"></label>
+      <div id="notice-options">
+        <label>提醒时间<select id="notice-mode" required></select></label>
+        <div id="notice-range" hidden>
+          <label>开始时间<input id="notice-start" type="time" step="60"></label>
+          <label>结束时间<input id="notice-end" type="time" step="60"></label>
+        </div>
+        <p class="hint" id="notice-note" aria-live="polite"></p>
+      </div>
       <button id="preferences-save" disabled>保存回复与通知</button>
       <output id="preferences-status" aria-live="polite"></output>
 </form></div>
@@ -259,7 +270,7 @@
       if (name === 'wecom.settings.update' && result.structuredContent?.values) {
         savedValues = result.structuredContent.values;
         const forms = { model: 'model', reasoningEffort: 'model', messageMode: 'execution', taskTimeoutMinutes: 'execution',
-          collectionLimits: 'collection', persona: 'preferences', localNotices: 'preferences', memberAccess: 'access', memory: 'memory-config' };
+          collectionLimits: 'collection', persona: 'preferences', localNotices: 'preferences', noticeSchedule: 'preferences', memberAccess: 'access', memory: 'memory-config' };
         for (const key of Object.keys(args.set)) markSaved(forms[key] + '-form');
         if (args.set.memory) element('memory-directory').value = savedValues.memory.directory;
         refreshSummaries();
@@ -331,7 +342,10 @@
       const limits = value.collectionLimits;
       element('collection-summary').textContent = `${limits.maxMessages ? '每批 ' + limits.maxMessages + ' 条' : '条数不限'} · ${limits.maxTextChars} 字符 · ${limits.maxAttachmentMiB} MiB`;
       const styles = { default: '默认风格', professional: '专业助手', friendly: '轻松搭档', custom: '自定义人设' };
-      element('preferences-summary').textContent = `${styles[value.persona.style]} · 本机提醒${value.localNotices ? '开启' : '关闭'}`;
+      const schedule = value.noticeSchedule;
+      const timing = !value.localNotices ? '本机提醒关闭' : !schedule || schedule.mode === 'all' ? '全天提醒'
+        : noticeRange(schedule) + (schedule.mode === 'quiet' ? ' 免打扰' : ' 提醒');
+      element('preferences-summary').textContent = `${styles[value.persona.style]} · ${timing}`;
       element('access-summary').textContent = value.memberAccess;
       element('memory-summary').textContent = `${value.memory.enabled ? '已开启' : '已关闭'} · 自动整理${value.memory.autoMemory ? '开启' : '关闭'} · 每个聊天 ${value.memory.capacity} 条`;
     }
@@ -367,16 +381,51 @@
       }
       const persona = info.schema.properties.persona.properties;
       options('persona-style', persona.style.oneOf, info.values.persona.style, 'preferences');
+      const schedule = info.values.noticeSchedule;
+      options('notice-mode', info.schema.properties.noticeSchedule.properties.mode.oneOf, schedule.mode, 'preferences');
       if (clean('preferences')) {
+        element('notice-start').value = schedule.start;
+        element('notice-end').value = schedule.end;
         element('persona-instructions').value = info.values.persona.instructions;
         element('local-notices').checked = info.values.localNotices;
       }
       element('persona-instructions').maxLength = persona.instructions.maxLength;
-      showCustomPersona();
+      showCustomPersona(); showNoticeOptions();
       options('member-access', info.schema.properties.memberAccess.enum, info.values.memberAccess, 'access');
       for (const group of ['model', 'execution', 'collection', 'preferences', 'access']) setDisabled(element(group + '-save'), false);
       setDisabled(element('memory-config-save'), !botReady);
       refreshSummaries();
+    }
+
+    function noticeRange({ start, end }) {
+      return start + '–' + (end < start ? '次日 ' : '') + end;
+    }
+
+    function noticeDraft() {
+      return { mode: element('notice-mode').value, start: element('notice-start').value, end: element('notice-end').value };
+    }
+
+    function showNoticeOptions() {
+      const enabled = element('local-notices').checked;
+      const schedule = noticeDraft();
+      const timed = enabled && schedule.mode !== 'all';
+      element('notice-options').hidden = !enabled;
+      setDisabled(element('notice-mode'), !enabled);
+      element('notice-range').hidden = !timed;
+      for (const id of ['notice-start', 'notice-end']) {
+        setDisabled(element(id), !timed);
+        element(id).required = timed;
+      }
+      const note = element('notice-note');
+      if (!timed) note.textContent = '仅影响本机 Codex 的任务结束提醒。';
+      else if (!schedule.start || !schedule.end) note.textContent = '请选择开始和结束时间。';
+      else if (schedule.start === schedule.end) note.textContent = '开始和结束时间不能相同。';
+      else note.textContent = '按电脑本地时间，每天 ' + noticeRange(schedule)
+        + (schedule.mode === 'quiet' ? ' 暂停提醒。' : ' 发送提醒。') + '跳过的提醒不补发。';
+    }
+
+    for (const id of ['local-notices', 'notice-mode', 'notice-start', 'notice-end']) {
+      element(id).addEventListener('input', showNoticeOptions);
     }
 
     function showCustomPersona() {
@@ -611,13 +660,25 @@
 
     element('preferences-form').addEventListener('submit', async event => {
       event.preventDefault();
-      const unlock = lockControls(element('preferences-form'));
       const status = element('preferences-status');
+      const schedule = noticeDraft();
+      const enabled = element('local-notices').checked;
+      if (!schedule.start || !schedule.end || schedule.start === schedule.end) {
+        if (enabled && schedule.mode !== 'all') {
+          status.textContent = '请设置不同的开始和结束时间。';
+          return;
+        }
+        schedule.start = savedValues.noticeSchedule.start;
+        schedule.end = savedValues.noticeSchedule.end;
+        element('notice-start').value = schedule.start;
+        element('notice-end').value = schedule.end;
+      }
+      const unlock = lockControls(element('preferences-form'));
       status.textContent = '正在保存…';
       try {
         await tool('wecom.settings.update', { set: {
           persona: { style: element('persona-style').value, instructions: element('persona-instructions').value },
-          localNotices: element('local-notices').checked,
+          localNotices: enabled, noticeSchedule: schedule,
         } });
         status.textContent = '已保存。';
       } catch (error) { status.textContent = error.message; }

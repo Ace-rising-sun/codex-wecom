@@ -37,6 +37,30 @@ export function validateMemorySettings(value = defaultMemorySettings) {
   result.directory = memoryDirectory(result.directory);
   return result;
 }
+export const noticeModes = Object.freeze({ all: '全天提醒', quiet: '指定时段免打扰', only: '仅在指定时段提醒' });
+const defaultSchedule = Object.freeze({ mode: 'all', start: '09:00', end: '18:00' });
+const timePattern = /^(?:[01]\d|2[0-3]):[0-5]\d$/u;
+
+function validateSchedule(value = defaultSchedule) {
+  if (!value || typeof value.mode !== 'string' || !Object.hasOwn(noticeModes, value.mode)
+    || Object.keys(value).some(key => !Object.hasOwn(defaultSchedule, key))) throw new Error('请选择有效的提醒时间。');
+  const { mode, start, end } = value;
+  if (![start, end].every(time => typeof time === 'string' && timePattern.test(time))) {
+    throw new Error('请选择开始和结束时间。');
+  }
+  if (start === end) throw new Error('开始和结束时间不能相同。');
+  return { mode, start, end };
+}
+
+export function shouldNotifyLocal({ localNotices, noticeSchedule = defaultSchedule }, now = new Date()) {
+  if (!localNotices) return false;
+  const { mode, start, end } = noticeSchedule;
+  if (mode === 'all') return true;
+  const time = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
+  const inside = start < end ? time >= start && time < end : time >= start || time < end;
+  return mode === 'only' ? inside : !inside;
+}
+
 const defaultPreferences = { persona: { style: 'default', instructions: '' }, localNotices: true,
   taskTimeoutMinutes: 0, messageMode: 'immediate', collectionLimits: defaultCollectionLimits, memory: defaultMemorySettings };
 
@@ -56,6 +80,7 @@ function validatePreferences(values) {
     throw new Error('请选择有效的消息处理方式。');
   }
   return { persona: { style: persona.style, instructions }, localNotices, taskTimeoutMinutes, messageMode,
+    noticeSchedule: validateSchedule(values.noticeSchedule),
     collectionLimits: validateCollectionLimits(values.collectionLimits), memory: validateMemorySettings(values.memory) };
 }
 

@@ -68,9 +68,10 @@ function fixture(t) {
 const settings = {
   values: { model: 'synthetic-model', reasoningEffort: 'high', messageMode: 'steer', taskTimeoutMinutes: 0,
     collectionLimits: { maxMessages: 0, maxAttachments: 0, maxTextChars: 100000, maxAttachmentMiB: 100 },
-    persona: { style: 'default', instructions: '' }, localNotices: true, memberAccess: 'owner',
+    persona: { style: 'default', instructions: '' }, localNotices: true, noticeSchedule: { mode: 'all', start: '09:00', end: '18:00' }, memberAccess: 'owner',
     memory: { enabled: true, autoMemory: false, capacity: 100, directory: '/synthetic/memory' } },
   schema: { properties: { reasoningEffort: { enum: ['low', 'high'] }, messageMode: { oneOf: [{ title: '补充', const: 'steer' }] },
+    noticeSchedule: { properties: { mode: { oneOf: ['all', 'quiet', 'only'].map(value => ({ const: value, title: value })) } } },
     taskTimeoutMinutes: { maximum: 1440 }, collectionLimits: { properties: { maxMessages: {}, maxAttachments: {}, maxTextChars: {}, maxAttachmentMiB: {} } },
     persona: { properties: { style: { oneOf: [{ title: '默认', const: 'default' }] }, instructions: { maxLength: 600 } } }, memberAccess: { enum: ['owner'] } } },
 };
@@ -198,4 +199,38 @@ test('office status distinguishes identity from capability and keeps changed opt
   f.respond(request, {...state,reminders:true});
   await saving;
   assert.equal(f.get('office-form').dataset.dirty,undefined);
+});
+
+test('notice hours preview the next day and survive the master switch and save', async t => {
+  const f = fixture(t);
+  const load = f.run('loadSettings()');
+  f.respond(await f.next('wecom.settings.read'), settings);
+  await load;
+  assert.equal(f.get('notice-range').hidden, true);
+  f.type('notice-mode', 'quiet');
+  f.type('notice-start', '22:30');
+  f.type('notice-end', '07:00');
+  assert.equal(f.get('notice-range').hidden, false);
+  assert.match(f.get('notice-note').textContent, /22:30–次日 07:00 暂停提醒/u);
+  f.get('local-notices').checked = false;
+  f.type('local-notices', 'on');
+  assert.equal(f.get('notice-options').hidden, true);
+  assert.equal(f.get('notice-end').disabled, true);
+  f.get('local-notices').checked = true;
+  f.type('local-notices', 'on');
+  assert.equal(f.get('notice-end').value, '07:00');
+  f.type('notice-end', '22:30');
+  const before = f.calls.length;
+  await f.submit('preferences-form');
+  assert.equal(f.calls.length, before);
+  f.type('notice-end', '07:00');
+  const saving = f.submit('preferences-form');
+  const req = await f.next('wecom.settings.update');
+  const sent = req.params.arguments.set;
+  assert.deepEqual({ ...sent.noticeSchedule }, { mode:'quiet', start:'22:30', end:'07:00' });
+  f.respond(req, { values: { ...settings.values, ...sent } });
+  await saving;
+  assert.match(f.get('preferences-summary').textContent, /次日 07:00 免打扰/u);
+  f.type('notice-mode', 'only');
+  assert.match(f.get('notice-note').textContent, /发送提醒/u);
 });
