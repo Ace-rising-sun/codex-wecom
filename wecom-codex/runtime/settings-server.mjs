@@ -8,10 +8,10 @@ import { listHistory, openHistoryThread } from './history.mjs';
 import { collectionFields } from './collection.mjs';
 import { control, readBridgeStatus } from './local.mjs';
 import { readAppView } from './app-view.mjs';
-import { efforts, maxTaskTimeoutMinutes, memberAccessModes, messageModes, personaLimit, personaStyles, readMemberAccess, readModelSettings,
+import { efforts, maxTaskTimeoutMinutes, memberAccessModes, messageModes, noticeModes, personaLimit, personaStyles, readMemberAccess, readModelSettings,
   readPreferences, updateMemberAccess, updateModelSettings, updatePreferences } from './model-settings.mjs';
 
-const serverInfo = { name: 'wecom-settings', version: '0.14.0' };
+const serverInfo = { name: 'wecom-settings', version: '0.15.0' };
 const resourceUri = 'ui://wecom-codex/settings';
 const resource = { uri: resourceUri, name: '企微 Codex 设置', mimeType: 'text/html;profile=mcp-app' };
 const historyUri = 'ui://wecom-codex/history';
@@ -31,6 +31,10 @@ const fields = {
     instructions: { type: 'string', maxLength: personaLimit },
   }), required: ['style', 'instructions'], title: '机器人人设' },
   localNotices: { type: 'boolean', title: '本机会话结束提醒' },
+  noticeSchedule: { ...object({
+    mode: { type: 'string', oneOf: Object.entries(noticeModes).map(([value, title]) => ({ const: value, title })) },
+    start: { type: 'string' }, end: { type: 'string' },
+  }), required: ['mode', 'start', 'end'], title: '提醒时间' },
   messageMode: { type: 'string', title: '消息处理方式',
     oneOf: Object.entries(messageModes).map(([value, title]) => ({ const: value, title })) },
   taskTimeoutMinutes: { type: 'integer', title: '执行时限（分钟）', minimum: 0, maximum: maxTaskTimeoutMinutes },
@@ -211,8 +215,8 @@ async function callTool(name, args) {
             throw new Error('请单独保存任务执行设置。');
           }
           await updatePreferences(changes);
-        } else if (keys.some(key => key === 'persona' || key === 'localNotices')) {
-          if (keys.some(key => key !== 'persona' && key !== 'localNotices')) throw new Error('请单独保存回复与通知。');
+        } else if (keys.some(key => ['persona', 'localNotices', 'noticeSchedule'].includes(key))) {
+          if (!keys.every(key => ['persona', 'localNotices', 'noticeSchedule'].includes(key))) throw new Error('请单独保存回复与通知。');
           await updatePreferences(changes);
         } else {
           await updateModelSettings(changes);

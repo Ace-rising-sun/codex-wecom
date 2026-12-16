@@ -92,6 +92,7 @@ test('desktop settings save access, models, reply style and local notices', asyn
   assert.equal(update.structuredContent.values.memberAccess, memberAccessModes.all);
   assert.equal(update.structuredContent.values.model, 'test-model');
   assert.equal(initial.values.localNotices, true);
+  assert.equal(initial.values.noticeSchedule.mode, 'all');
   assert.equal(initial.values.taskTimeoutMinutes, 0);
   assert.equal(initial.values.messageMode, 'immediate');
   assert.equal(initial.values.memory.enabled, true);
@@ -124,6 +125,16 @@ test('desktop settings save access, models, reply style and local notices', asyn
     JSON.stringify({ persona, localNotices: false, taskTimeoutMinutes: 15, messageMode: 'collect' }));
   const migrated = call('wecom.settings.read').structuredContent.values;
   assert.equal(migrated.messageMode, 'immediate');
+  assert.equal(migrated.noticeSchedule.mode, 'all');
+  const schedule = { mode: 'only', start: '18:30', end: '08:45' };
+  const setSchedule = noticeSchedule => call('wecom.settings.update', { set: { noticeSchedule } });
+  assert.deepEqual(setSchedule(schedule).structuredContent.values.noticeSchedule, schedule);
+  for (const invalid of [null, { mode:'quiet' }, { ...schedule, start:'24:00' }, { ...schedule, end:'18:30' },
+    { ...schedule, mode:'always' }, { ...schedule, end:'8:45' }, { ...schedule, start:'15:60' }]) {
+    assert.equal(setSchedule(invalid).isError, true);
+  }
+  assert.deepEqual(call('wecom.settings.read').structuredContent.values.noticeSchedule, schedule);
+  setSchedule(migrated.noticeSchedule);
   assert.equal(migrated.taskTimeoutMinutes, 15);
   const limits = { maxMessages: 0, maxAttachments: 0, maxTextChars: 100000, maxAttachmentMiB: 100 };
   assert.deepEqual(initial.values.collectionLimits, limits);

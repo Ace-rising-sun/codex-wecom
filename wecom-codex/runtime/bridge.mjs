@@ -6,7 +6,7 @@ import { WSClient, generateReqId } from '@wecom/aibot-node-sdk';
 import { Codex } from './codex.mjs';
 import { businessContext } from './cli.mjs';
 import { configFile, directory, isWindows, prepareDirectory, readJson, saveJson, socket, stateFile } from './local.mjs';
-import { memberAccessModes, personaStyles, readMemberAccess, readModelSettings, readPreferences } from './model-settings.mjs';
+import { memberAccessModes, personaStyles, readMemberAccess, readModelSettings, readPreferences, shouldNotifyLocal } from './model-settings.mjs';
 import { attachmentLinks, attachmentPreview, deliveryContext, MediaDelivery } from './media.mjs';
 import { collectionCapacity, collectionProgress, collectionRejection, collectionWarning, textCharacters } from './collection.mjs';
 import { MemoryService, chatMemoryContext } from './memory-service.mjs';
@@ -117,7 +117,7 @@ async function notifyLocalTurn(threadId, turnId, cwd) {
   const lines = [title ? `**Codex 已回复 · ${title}**` : '**Codex 已回复**'];
   if (prompt && prompt !== title) lines.push(`本轮任务　${prompt}`);
   lines.push(`工作区　${noticePreview(basename(cwd))}`);
-  if ((await readPreferences()).localNotices) await notify(lines.join('\n'));
+  if (shouldNotifyLocal(await readPreferences())) await notify(lines.join('\n'));
 }
 
 async function memberMayUse(sender, isGroup) {
@@ -912,7 +912,8 @@ async function handleRequest(req) {
       || state.direct.some(direct => direct.thread === input.session_id) || typeof input.cwd !== 'string') return {};
     const cwd = await realpath(input.cwd).catch(() => undefined);
     const key = `${input.session_id}:${input.turn_id}`;
-    if (!cwd || !inside(config.workspace, cwd) || !(await readPreferences()).localNotices || state.notices.includes(key)) return {};
+    if (!cwd || !inside(config.workspace, cwd)) return {};
+    if (!shouldNotifyLocal(await readPreferences()) || state.notices.includes(key)) return {};
     state.notices = [...state.notices.slice(-255), key];
     await save();
     void notifyLocalTurn(input.session_id, input.turn_id, cwd).catch(() => console.error('本机任务通知发送失败'));

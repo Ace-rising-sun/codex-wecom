@@ -10,10 +10,27 @@ import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { memberAccessModes } from '../wecom-codex/runtime/model-settings.mjs';
+import { memberAccessModes, shouldNotifyLocal } from '../wecom-codex/runtime/model-settings.mjs';
 
 const isDelivery = event => event.type === 'message' || (event.type === 'reply' && event.finish && event.text.includes('\n\n⏱ 耗时：'));
 const answer = event => event.text?.replace(/^<think>[\s\S]*?<\/think>\s*/u, '').split('\n\n⏱ 耗时：')[0];
+
+test('local reminders use a half-open daily interval on the host clock', () => {
+  const at = (mode, start, end, hour, minute) => shouldNotifyLocal({
+    localNotices: true, noticeSchedule: { mode, start, end },
+  }, new Date(2026, 0, 6, hour, minute, 59));
+  assert.equal(shouldNotifyLocal({ localNotices: false }), false);
+  assert.equal(shouldNotifyLocal({ localNotices: true }), true);
+  for (const [start, end, times] of [
+    ['09:00','18:00', [[8,59,false], [9,0,true], [17,59,true], [18,0,false]]],
+    ['22:30','07:15', [[22,29,false], [22,30,true], [0,0,true], [7,14,true], [7,15,false], [12,0,false]]],
+  ]) {
+    for (const [hour, minute, inside] of times) {
+      assert.equal(at('only', start, end, hour, minute), inside);
+      assert.equal(at('quiet', start, end, hour, minute), !inside);
+    }
+  }
+});
 
 const sdk = `
   import { EventEmitter } from 'node:events';
@@ -659,8 +676,14 @@ test('enabled groups keep their own Codex threads, memory and delivery', { timeo
     const context = JSON.parse(await readFile(join(home, 'last-turn-context.json'), 'utf8'))['wecom-codex-persona'];
     assert.equal(context.kind, 'application');
     assert.match(context.value, /称呼我为搭档/);
+    const time = date => [date.getHours(), date.getMinutes()].map(n => String(n).padStart(2, '0')).join(':');
+    await writeFile(join(dataDir, 'preferences.json'), JSON.stringify({ persona, localNotices: true,
+      noticeSchedule: { mode: 'quiet', start: time(new Date(Date.now() - 3600000)), end: time(new Date(Date.now() + 3600000)) } }));
+    assert.deepEqual(await hook('quiet-turn'), {});
+    assert.equal(await result('during-quiet', '免打扰时正常回复', '免打扰时正常回复'), 'existing-private');
     await setPreferences({ style: 'default', instructions: '' }, true);
-    assert.deepEqual(await hook('local-one'), { queued: true });
+    const duplicate = await Promise.all([hook('local-one'), hook('local-one')]);
+    assert.equal(duplicate.filter(response => response.queued).length, 1);
     const notice = await waitFor(event => isDelivery(event) && answer(event).includes('Codex 已回复'));
     assert.equal(notice.to, 'paired');
     assert.match(notice.text, /插件设置优化\*\*\n本轮任务　改成通知弹窗 Secret=（已隐藏）\n工作区/u);
